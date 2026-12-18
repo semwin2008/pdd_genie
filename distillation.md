@@ -12,13 +12,39 @@ head, поэтому целевая скорость вычисляется ка
 
 ## 1. Окружение и исходные данные
 
-Используйте то же окружение, что и для Genie. Установите Genie из корня
-репозитория в активное окружение Python и следуйте инструкциям README по
-зависимостям и внешним инструментам оценки (например, ESMFold или ColabFold).
-Для обучения нужны CUDA GPU, исходный тренировочный датасет Genie и доступный
-teacher-чекпойнт. Для сравнения нужны также датасет и оценочные модели выбранных
-бенчмарков. Все пути ниже задаются относительно текущей директории, если не
-указан абсолютный путь.
+Команды ниже выполняйте из корня репозитория в Linux или WSL. Нужны установленный
+Conda/Mamba, Git и NVIDIA-драйвер с CUDA-совместимой GPU. Установщик Genie создаёт
+окружение `genie3`, ставит пакет и зависимости генерации и оценки:
+
+```bash
+bash scripts/setup/setup.sh
+conda activate genie3
+```
+
+Скачайте опубликованные Genie веса и тренировочные данные:
+
+```bash
+bash scripts/setup/download.sh
+```
+
+Если teacher и данные уже подготовлены, можно скачать их отдельно:
+
+```bash
+bash scripts/setup/download.sh --weights
+bash scripts/setup/download.sh --data
+```
+
+Проверьте, что пакет импортируется и PyTorch видит GPU:
+
+```bash
+python -c "import torch, genie3; print('torch', torch.__version__); print('cuda available:', torch.cuda.is_available()); print('gpu:', torch.cuda.get_device_name(0) if torch.cuda.is_available() else 'none')"
+```
+
+`cuda available` должен быть `True` для обучения на GPU. Установщик также
+ставит инструменты, нужные примерам оценки с ESMFold и ColabFold. Для обучения
+нужны Genie training YAML, teacher-чекпойнт и тренировочные данные; для
+бенчмарков дополнительно нужны датасеты из соответствующих `examples/` и
+настроенная оценочная модель.
 
 Подготовьте обычный тренировочный YAML Genie, такой как используется командой
 `genie3 train`. В нём должны быть заданы `io.project`, `name`, `data`,

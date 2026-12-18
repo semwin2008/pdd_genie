@@ -5,9 +5,9 @@ teacher_checkpoint: pretrained/v1/checkpoints/step=600000.ckpt
 
 # Student heads and evenly spaced DDPM schedule positions.
 N: 1000
-L_min: 10
-L_max: 40
-NFE: 100 # Default evaluation point; choose explicitly with --nfe at test time.
+L_min: 4
+L_max: 100
+NFE: 10 # Default evaluation point; choose explicitly with --nfe at test time.
 
 BATCH_SIZE: 1 # GenieDataModule uses its configured generator batch size.
 LR: 0.00001
