@@ -15,8 +15,8 @@ from genie3.generation.config.registry import get_config
 from genie3.generation.data.data_module import GenieDataModule
 from genie3.generation.distillation import (
     ParallelHeadStudent,
-    ddim_transition,
     extract_genie_model_state,
+    teacher_velocity,
 )
 from genie3.generation.model.registry import get_model
 from genie3.generation.diffusion.schedule import get_betas
@@ -50,7 +50,8 @@ def main():
     checkpoint = torch.load(cfg["teacher_checkpoint"], map_location="cpu", weights_only=False)
     teacher.load_state_dict(extract_genie_model_state(checkpoint), strict=True)
     teacher.eval().requires_grad_(False)
-    student = ParallelHeadStudent(copy.deepcopy(teacher), n).to(device)
+    latent_dim = int(genie.model.model.single_feature_net.c_s)
+    student = ParallelHeadStudent(copy.deepcopy(teacher), n, latent_dim).to(device)
 
     dm = GenieDataModule(genie.data)
     dm.setup("fit")
@@ -72,18 +73,18 @@ def main():
         clean = batch["gt_atom_positions"]
         bsz = clean.shape[0]
 
-        # Genie indexes noise from 1 (clean endpoint) through N (most noise).
+        # Flow index 0 is the noisiest state (DDPM N); flow index N is clean.
         n_idx = torch.randint(0, n // l_min, (bsz,), device=device) * l_min
-        t_n = n_idx + 1
+        t_n = n - n_idx
         noise = torch.randn_like(clean) * mask[..., None]
         x_n = (alpha_bar[t_n, None, None].sqrt() * clean
                + (1 - alpha_bar[t_n, None, None]).sqrt() * noise) * mask[..., None]
         k_idx = torch.stack([
-            torch.randint(max(0, int(i) - l_max + 1), int(i) + 1, (), device=device)
+            torch.randint(int(i), min(n - 1, int(i) + l_max - 1) + 1, (), device=device)
             for i in n_idx
         ])
 
-        # Follow the student DDIM trajectory without gradient to the selected k.
+        # Euler-integrate student velocity heads to k without gradient.
         with torch.no_grad():
             x_k_rows = []
             for idx in range(bsz):
@@ -92,30 +93,18 @@ def main():
                        for key, value in batch.items()}
                 x = x_n[idx:idx + 1]
                 n_i, k_i = int(n_idx[idx]), int(k_idx[idx])
-                for offset in range(n_i, k_i, -1):
-                    time = torch.full((1,), (offset + 1) / n, device=device)
-                    pred = student.heads[offset](
-                        student.backbone(batch=one, xl=x, t=time)["xl"]
-                    )
-                    x = ddim_transition(
-                        x, pred, alpha_bar[offset + 1:offset + 2],
-                        alpha_bar[offset:offset + 1], one["gt_atom_mask"],
-                    )
+                for flow_step in range(n_i, k_i):
+                    ddpm_t = n - flow_step
+                    time = torch.full((1,), ddpm_t / n, device=device)
+                    velocity = student.velocity_at(one, x, time, flow_step)
+                    x = (x + velocity / n) * one["gt_atom_mask"][..., None]
                 x_k_rows.append(x)
             x_k = torch.cat(x_k_rows, dim=0)
-        t_k = k_idx + 1
-        time_k = t_k.float() / n
-        pred_student = student(batch=batch, xl=x_k, t=time_k)["xl_heads"]
-        target = torch.empty_like(clean)
+        ddpm_k = n - k_idx
+        time_k = ddpm_k.float() / n
+        pred_student = student(batch=batch, xl=x_k, t=time_k)["velocity_heads"]
         with torch.no_grad():
-            # Teacher evaluates the same noisy state at the destination timestep.
-            for idx in range(bsz):
-                one = {key: (value[idx:idx + 1] if isinstance(value, torch.Tensor)
-                             and value.ndim > 0 and value.shape[0] == bsz else value)
-                       for key, value in batch.items()}
-                target[idx] = teacher(
-                    batch=one, xl=x_k[idx:idx + 1], t=time_k[idx:idx + 1]
-                )["xl"][0]
+            target = teacher_velocity(teacher, batch, x_k, ddpm_k, alpha_bar, n)
         selected = pred_student[k_idx, torch.arange(bsz, device=device)]
         loss = (((selected - target) ** 2) * mask[..., None]).sum()
         loss = loss / (mask.sum().clamp_min(1) * clean.shape[-1])
@@ -128,11 +117,13 @@ def main():
             print(f"step={step}/{steps} loss={loss.item():.6f}", flush=True)
         if step % int(cfg.get("save_every", 1000)) == 0:
             torch.save({"student_state_dict": student.state_dict(), "N": n,
+                        "latent_dim": latent_dim,
                         "genie_config": str(Path(cfg["genie_config"]).resolve()),
                         "teacher_checkpoint": str(Path(cfg["teacher_checkpoint"]).resolve()),
                         "step": step}, output / f"student-step-{step}.pt")
 
     torch.save({"student_state_dict": student.state_dict(), "N": n,
+                "latent_dim": latent_dim,
                 "genie_config": str(Path(cfg["genie_config"]).resolve()),
                 "teacher_checkpoint": str(Path(cfg["teacher_checkpoint"]).resolve()),
                 "step": min(steps, step)}, output / "student.pt")

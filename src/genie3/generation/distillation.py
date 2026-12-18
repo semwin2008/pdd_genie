@@ -1,68 +1,59 @@
-"""Parallel-head distillation helpers for Genie DDPM denoisers.
-
-Genie's native model predicts clean coordinates (``xl``), not a flow velocity.
-The student therefore keeps the Genie denoiser as its shared backbone and adds
-parallel coordinate heads.  Each head is initialized to the identity map and
-predicts the clean structure at one point on the DDIM trajectory.
-"""
+"""Parallel velocity heads and DDPM/DDIM teacher conversion for Genie."""
 
 from __future__ import annotations
 
 import torch
 from torch import nn
+from genie3.generation.utils.affine_utils import rot_vec_mul
 
 
 class ParallelHeadStudent(nn.Module):
     """A Genie denoiser followed by N independently trainable output heads."""
 
-    def __init__(self, backbone: nn.Module, n_heads: int):
+    def __init__(self, backbone: nn.Module, n_heads: int, latent_dim: int):
         super().__init__()
         if n_heads < 1:
             raise ValueError("n_heads must be at least 1")
         self.backbone = backbone
         self.n_heads = int(n_heads)
-        self.inference_nfe: int | None = None
-        self.heads = nn.ModuleList(nn.Linear(3, 3) for _ in range(n_heads))
+        # Each head maps the Genie transformer single representation to a local
+        # 3D velocity. The noisy structure frame rotates it into global space.
+        self.heads = nn.ModuleList(nn.Linear(latent_dim, 3) for _ in range(n_heads))
         for head in self.heads:
-            nn.init.eye_(head.weight)
+            nn.init.zeros_(head.weight)
             nn.init.zeros_(head.bias)
 
     def forward(self, batch, xl, t):
-        if self.inference_nfe is not None:
-            n_timestep = self.n_heads
-            if n_timestep % self.inference_nfe:
-                raise ValueError("N must be divisible by NFE for fused inference")
-            step = n_timestep // self.inference_nfe
-            timestep = int(round(float(t[0].detach().item()) * n_timestep))
-            stop = max(1, min(timestep, n_timestep))
-            start = max(0, stop - step)
-            return self.fused_output(batch, xl, t, start, stop)
-        base = self.backbone(batch=batch, xl=xl, t=t)
-        coordinates = base["xl"]
-        outputs = torch.stack([head(coordinates) for head in self.heads], dim=0)
-        return {**base, "xl_heads": outputs, "xl": outputs[0]}
+        base = self.backbone(batch=batch, xl=xl, t=t, return_latent=True)
+        local = torch.stack([head(base["latent_si"]) for head in self.heads], dim=0)
+        rotations = base["frame_rots"].unsqueeze(0).expand(self.n_heads, *base["frame_rots"].shape)
+        velocities = rot_vec_mul(rotations, local)
+        velocities = velocities * batch["gt_atom_mask"][None, ..., None]
+        return {**base, "velocity_heads": velocities}
 
-    def fused_output(self, batch, xl, t, start: int, stop: int):
-        """Apply a timestep weighted fused head over the half-open interval."""
+    def velocity_at(self, batch, xl, t, head_index: int):
+        out = self.backbone(batch=batch, xl=xl, t=t, return_latent=True)
+        local = self.heads[head_index](out["latent_si"])
+        velocity = rot_vec_mul(out["frame_rots"], local)
+        return velocity * batch["gt_atom_mask"][..., None]
+
+    def fused_velocity(self, batch, xl, t, start: int, stop: int):
+        """Run the shared backbone once and average velocities in one interval."""
         if not 0 <= start < stop <= self.n_heads:
             raise ValueError(f"Invalid head interval [{start}, {stop})")
-        out = self.backbone(batch=batch, xl=xl, t=t)
-        # The configured training schedule is uniform; this is its Δt weighted mean.
-        out["xl"] = torch.stack(
-            [self.heads[i](out["xl"]) for i in range(start, stop)], dim=0
-        ).mean(dim=0)
+        out = self.backbone(batch=batch, xl=xl, t=t, return_latent=True)
+        local = torch.stack(
+            [self.heads[i](out["latent_si"]) for i in range(start, stop)], dim=0
+        )
+        rotations = out["frame_rots"].unsqueeze(0).expand(stop - start, *out["frame_rots"].shape)
+        out["velocity"] = rot_vec_mul(rotations, local).mean(dim=0)
+        out["velocity"] = out["velocity"] * batch["gt_atom_mask"][..., None]
         return out
 
 
-def ddpm_clean_to_noise(x_t, x_0, alpha_bar_t, mask):
-    """Return the residual used by Genie DDIM (``x_t - model_output``)."""
-    del alpha_bar_t
-    return (x_t - x_0) * mask.unsqueeze(-1)
-
-
-def ddim_transition(x_t, x_0, alpha_bar_t, alpha_bar_s, mask):
-    """Match Genie ``DDIMSampler._step`` with eta=0 and step direction 1."""
-    residual = ddpm_clean_to_noise(x_t, x_0, alpha_bar_t, mask)
+def genie_ddim_transition(x_t, x_0, alpha_bar_t, alpha_bar_s, mask):
+    """One deterministic unit step matching Genie ``DDIMSampler._step``."""
+    residual = (x_t - x_0) * mask.unsqueeze(-1)
     alpha_t = alpha_bar_t.view(-1, 1, 1)
     alpha_s = alpha_bar_s.view(-1, 1, 1)
     x0_reconstructed = (
@@ -71,6 +62,21 @@ def ddim_transition(x_t, x_0, alpha_bar_t, alpha_bar_s, mask):
     next_x = alpha_s.sqrt() * x0_reconstructed
     next_x = next_x + (1.0 - alpha_s).clamp_min(0).sqrt() * residual
     return next_x * mask.unsqueeze(-1)
+
+
+def teacher_velocity(teacher, batch, x_t, ddpm_t, alpha_bar, n_timestep):
+    """Convert Genie teacher's DDPM denoiser into a forward-time secant velocity.
+
+    Flow time runs from high-noise DDPM timestep N toward clean timestep 0.
+    The target is the teacher's deterministic DDIM displacement divided by Δt.
+    """
+    time = ddpm_t.float() / n_timestep
+    x0 = teacher(batch=batch, xl=x_t, t=time)["xl"]
+    next_index = (ddpm_t - 1).clamp_min(0)
+    x_next = genie_ddim_transition(
+        x_t, x0, alpha_bar[ddpm_t], alpha_bar[next_index], batch["gt_atom_mask"]
+    )
+    return (x_next - x_t) * n_timestep
 
 
 def extract_genie_model_state(checkpoint):

@@ -14,6 +14,29 @@ from genie3.generation.config.registry import build_sample_config_from_dict
 from genie3.generation.data.data_module import GenieDataModule
 from genie3.generation.distillation import ParallelHeadStudent
 from genie3.generation.runner.runner import GenieRunner
+from genie3.generation.diffusion.sampler.ddim import DDIMSampler
+
+
+class VelocityEulerSampler(DDIMSampler):
+    """Fuse velocity heads, then integrate once per requested NFE interval."""
+
+    def sample(self, model, batch):
+        if self.n_timestep % self.n_sample_step:
+            raise ValueError("N must be divisible by NFE")
+        n = self.n_timestep
+        width = n // self.n_sample_step
+        x = torch.randn_like(batch["gt_atom_positions"])
+        mask = batch["gt_atom_mask"][..., None]
+        for start in range(0, n, width):
+            stop = start + width
+            ddpm_t = n - start
+            t = torch.full((x.shape[0],), ddpm_t / n, device=x.device)
+            out = model.fused_velocity(batch, x, t, start, stop)
+            x = (x + (width / n) * out["velocity"]) * mask
+        result = {"xl": x}
+        if self.predict_sequence:
+            result["ai"] = self._sample_sequence(model, batch, x)
+        return result
 
 
 class DistilledRunner(GenieRunner):
@@ -22,6 +45,20 @@ class DistilledRunner(GenieRunner):
             self.nfe = int(self.config.distillation_nfe)
             self.config.inference.sampler.sampler.n_sample_step = self.nfe
         super().setup(stage)
+        if stage == "test":
+            cfg = self.config.inference.sampler.sampler
+            self.sampler = VelocityEulerSampler(
+                n_sample_step=self.nfe,
+                direction_scale=1.0,
+                noise_scale=0.0,
+                eta=0.0,
+                verbose=cfg.verbose,
+                predict_sequence=cfg.predict_sequence,
+                predict_sidechain=cfg.predict_sidechain,
+                sequence_decoding_order=getattr(cfg, "sequence_decoding_order", "all"),
+            )
+            self.sampler.set_n_timestep(self.diffusion.n_timestep)
+            self.sampler.set_betas(self.diffusion.betas)
 
     def _load_checkpoint(self, filepath: str):
         checkpoint = torch.load(filepath, map_location="cpu", weights_only=False)
@@ -31,9 +68,10 @@ class DistilledRunner(GenieRunner):
                 f"Student has N={n_heads} heads but Genie config uses "
                 f"n_timestep={self.diffusion.n_timestep}"
             )
-        student = ParallelHeadStudent(self.model, n_heads)
+        student = ParallelHeadStudent(
+            self.model, n_heads, int(checkpoint["latent_dim"])
+        )
         student.load_state_dict(checkpoint["student_state_dict"], strict=True)
-        student.inference_nfe = self.nfe
         self.model = student
 
 
@@ -71,10 +109,7 @@ def main():
         raw["inference"]["sampler"]["sampler"]["n_sample_step"] = args.nfe
         config = build_sample_config_from_dict(raw)
     if config.inference.sampler.name != "ddim":
-        raise ValueError("Parallel-head distillation evaluation requires the DDIM sampler")
-    config.inference.sampler.sampler.eta = 0.0
-    config.inference.sampler.sampler.noise_scale = 0.0
-    config.inference.sampler.sampler.direction_scale = 1.0
+        raise ValueError("Parallel-head velocity evaluation requires the DDIM schedule")
     config.distillation_nfe = args.nfe
     seed_everything(args.seed, workers=True)
     trainer = Trainer(

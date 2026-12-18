@@ -41,7 +41,8 @@ class LegacyDenoiser(Denoiser):
         self.structure_net = StructureNet(**config.structure_net)
 
     def forward(
-        self, batch: Dict[str, torch.Tensor], xl: torch.Tensor, t: torch.Tensor
+        self, batch: Dict[str, torch.Tensor], xl: torch.Tensor, t: torch.Tensor,
+        return_latent: bool = False,
     ) -> Dict[str, torch.Tensor]:
         """
         Denoise protein structure at timestep t.
@@ -65,4 +66,8 @@ class LegacyDenoiser(Denoiser):
             si=si_init, zij=zij_init, mask=batch["token_mask"]
         )
         xl_out = self.structure_net(batch=batch, fi=fi, si_init=si_init, si=si, zij=zij)
-        return {"xl": xl_out}
+        output = {"xl": xl_out}
+        if return_latent:
+            output["latent_si"] = si
+            output["frame_rots"] = fi.rots
+        return output
