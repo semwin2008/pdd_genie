@@ -12,46 +12,62 @@ head, поэтому целевая скорость вычисляется ка
 
 ## 1. Окружение и исходные данные
 
-Команды ниже выполняйте из корня репозитория в Linux или WSL. Нужны установленный
-Conda/Mamba, Git и NVIDIA-драйвер с CUDA-совместимой GPU. Установщик Genie создаёт
-окружение `genie3`, ставит пакет и зависимости генерации и оценки:
+Команды ниже выполняйте из корня клонированного репозитория на Ubuntu 22.04 с
+NVIDIA-драйвером. Они устанавливают Conda, Python, PyTorch и Genie, скачивают
+teacher и создают стартовый тренировочный набор из PDB, уже включённых в репозиторий:
 
 ```bash
-bash scripts/setup/setup.sh
+curl -fL -o /tmp/Miniforge3-Linux-x86_64.sh https://github.com/conda-forge/miniforge/releases/latest/download/Miniforge3-Linux-x86_64.sh
+bash /tmp/Miniforge3-Linux-x86_64.sh -b -p "$HOME/miniforge3"
+source "$HOME/miniforge3/etc/profile.d/conda.sh"
+conda create -n genie3 python=3.10 pip -y
 conda activate genie3
+python -m pip install --upgrade pip setuptools wheel
+python -m pip install torch==2.7.1 --index-url https://download.pytorch.org/whl/cu128
+python -m pip install -e .
 ```
 
-Скачайте опубликованные Genie веса и тренировочные данные:
+Скачайте pretrained teacher, подготовьте быстрый тренировочный набор и проверьте
+GPU:
 
 ```bash
-bash scripts/setup/download.sh
-```
-
-Если teacher и данные уже подготовлены, можно скачать их отдельно:
-
-```bash
+python -m pip install --upgrade huggingface_hub
+sed -i 's/\r$//' scripts/setup/download.sh
 bash scripts/setup/download.sh --weights
-bash scripts/setup/download.sh --data
-```
-
-Проверьте, что пакет импортируется и PyTorch видит GPU:
-
-```bash
+python scripts/setup/prepare_quickstart_data.py --limit 16
 python -c "import torch, genie3; print('torch', torch.__version__); print('cuda available:', torch.cuda.is_available()); print('gpu:', torch.cuda.get_device_name(0) if torch.cuda.is_available() else 'none')"
 ```
 
-`cuda available` должен быть `True` для обучения на GPU. Установщик также
-ставит инструменты, нужные примерам оценки с ESMFold и ColabFold. Для обучения
-нужны Genie training YAML, teacher-чекпойнт и тренировочные данные; для
-бенчмарков дополнительно нужны датасеты из соответствующих `examples/` и
-настроенная оценочная модель.
+Убедитесь, что teacher и данные на месте:
 
-Подготовьте обычный тренировочный YAML Genie, такой как используется командой
-`genie3 train`. В нём должны быть заданы `io.project`, `name`, `data`,
-`model.name` и `diffusion.name`; раздел `data` указывает генераторы обучающих
-примеров и необходимые Genie feature pipelines. Подготовьте модель и teacher
-чекпойнт, совместимые с этой конфигурацией. Скрипт использует именно эту
-конфигурацию для архитектуры модели и `GenieDataModule`.
+```bash
+test -f pretrained/v1/checkpoints/step=600000.ckpt && echo "teacher found"
+test -f data/train/quickstart/info.csv && echo "training data found"
+```
+
+`cuda available` должен быть `True`. Файл [configs/distillation_genie.yaml](configs/distillation_genie.yaml)
+уже настроен на `data/train/quickstart`, а [distillation.yaml](distillation.yaml)
+ссылается на teacher. Команда `--limit 16` использует 16 PDB-файлов из уже
+включённых в репозиторий бенчмарков; `steps: 10` и `L_max: 4` в конфиге нужны
+для короткого запуска. Это проверяет полный путь и создаёт student checkpoint,
+но не является полноценным обучением для научного сравнения.
+
+Для большого запуска укажите в `configs/distillation_genie.yaml` каталог с
+полным AFDB набором в формате Genie: `info.csv` и соответствующие ему
+`pdbs/<name>.pdb.gz`; затем увеличьте `steps` и `L_max` в `distillation.yaml`.
+`scripts/setup/download.sh --data` скачивает манифесты `info.csv`, но не сами
+1.18 млн PDB-файлов, поэтому одного этого скачивания для полного AFDB обучения
+недостаточно.
+
+Для бенчмарков установите дополнительные fold-модели и системные инструменты
+Genie тем же Conda-окружением. Установщик ниже делает полную установку ESMFold,
+ColabFold и других утилит; перед запуском уберите CRLF у shell-скрипта:
+
+```bash
+sed -i 's/\r$//' scripts/setup/setup.sh
+bash scripts/setup/setup.sh
+conda activate genie3
+```
 
 ## 2. Настройка и запуск обучения
 

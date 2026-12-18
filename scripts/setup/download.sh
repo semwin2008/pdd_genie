@@ -38,8 +38,8 @@ if ! $DO_WEIGHTS && ! $DO_DATA; then
     DO_DATA=true
 fi
 
-if ! command -v huggingface-cli &>/dev/null; then
-    echo "huggingface-cli not found. Install it with: pip install huggingface_hub" >&2
+if ! command -v hf &>/dev/null; then
+    echo "Hugging Face CLI ('hf') not found. Install it with: python -m pip install huggingface_hub" >&2
     exit 1
 fi
 

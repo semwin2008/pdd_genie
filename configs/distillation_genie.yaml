@@ -1,0 +1,25 @@
+# Quickstart Genie v1 configuration. prepare_quickstart_data.py builds the small
+# AFDB-format set from PDB assets already included in this repository.
+io:
+  rootdir: runs
+  project: genie_distillation
+name: genie_v1_distillation
+
+data:
+  dataset:
+    afdb:
+      source: afdb
+      datadir: data/train/quickstart
+      min_n_res: 20
+      max_n_res: 256
+      min_plddt: 0
+      batch_size: 1
+      weight: 1.0
+      assignment:
+        unconditional_task: 1.0
+
+model:
+  name: v1
+
+diffusion:
+  name: ddpm

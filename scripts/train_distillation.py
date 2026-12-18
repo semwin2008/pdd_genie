@@ -65,9 +65,9 @@ def main():
     steps = int(cfg.get("steps", 10000))
     student.train()
 
-    for step, raw in enumerate(batches, start=1):
-        if step > steps:
-            break
+    batch_iterator = iter(batches)
+    for step in range(1, steps + 1):
+        raw = next(batch_iterator)
         batch = prepare_tensor_features(raw[1], device=device, reduce_dim=0)
         mask = batch["gt_atom_mask"]
         clean = batch["gt_atom_positions"]

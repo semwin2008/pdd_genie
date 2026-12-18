@@ -265,8 +265,8 @@ class GenieDataset(IterableDataset):
                         yield batch
                     else:
                         logging.info(f"Skipping due to oversize: {task}")
-                except:
-                    logging.error(f"Failed to handle task: {task}")
+                except Exception:
+                    logging.exception(f"Failed to handle task: {task}")
             else:
                 _ = next(generator)
 
