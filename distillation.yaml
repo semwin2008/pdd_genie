@@ -1,0 +1,19 @@
+# A regular Genie training YAML supplies both the model architecture and the
+# configured GenieDataModule (training dataset and feature pipelines).
+genie_config: configs/genie_train.yaml
+teacher_checkpoint: pretrained/v1/checkpoints/step=600000.ckpt
+
+# Student heads and evenly spaced DDPM schedule positions.
+N: 1000
+L_min: 10
+L_max: 40
+NFE: 100 # Default evaluation point; choose explicitly with --nfe at test time.
+
+BATCH_SIZE: 1 # GenieDataModule uses its configured generator batch size.
+LR: 0.00001
+steps: 10000
+device: cuda
+output_dir: runs/distillation
+save_every: 1000
+log_every: 20
+grad_clip: 1.0
