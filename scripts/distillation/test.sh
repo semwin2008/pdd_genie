@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+cd "$ROOT"
+CONDA_ROOT="${PDD_CONDA_ROOT:-$HOME/miniforge3}"
+if [ ! -f "$CONDA_ROOT/etc/profile.d/conda.sh" ]; then
+    echo "Run bash scripts/distillation/setup.sh first" >&2
+    exit 1
+fi
+set +u
+source "$CONDA_ROOT/etc/profile.d/conda.sh"
+conda activate genie3
+set -u
+
+config=data/train/pdd_prepared/distillation.yaml
+checkpoint=results/pdd_training/student.ckpt
+if [ ! -f "$config" ] || [ ! -f "$checkpoint" ]; then
+    echo "Missing configuration or checkpoint; run setup.sh and train.sh first" >&2
+    exit 1
+fi
+export GENIE3_COLABFOLD_BATCH="$ROOT/packages/colabfold-pdd/colabfold_batch"
+if [ ! -x "$GENIE3_COLABFOLD_BATCH" ]; then
+    echo "Missing ColabFold launcher; run bash scripts/distillation/setup.sh first" >&2
+    exit 1
+fi
+export OMP_NUM_THREADS="${OMP_NUM_THREADS:-4}"
+
+python -m unittest discover -s tests -v
+outdir="${PDD_TEST_OUTDIR:-results/pdd_validation_$(date +%Y%m%d_%H%M%S)}"
+python scripts/evaluate_distillation.py \
+    --config "$config" --checkpoint "$checkpoint" \
+    --model both --NFE 4 --teacher-nfe 8 \
+    --benchmarks unconditional motifbench rsvf binderbench \
+    --samples 1 --quick --outdir "$outdir"
+echo "Validation complete: $outdir/comparison.csv"

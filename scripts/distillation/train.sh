@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+cd "$ROOT"
+CONDA_ROOT="${PDD_CONDA_ROOT:-$HOME/miniforge3}"
+if [ ! -f "$CONDA_ROOT/etc/profile.d/conda.sh" ]; then
+    echo "Run bash scripts/distillation/setup.sh first" >&2
+    exit 1
+fi
+set +u
+source "$CONDA_ROOT/etc/profile.d/conda.sh"
+conda activate genie3
+set -u
+
+config=data/train/pdd_prepared/distillation.yaml
+if [ ! -f "$config" ]; then
+    echo "Missing $config; run bash scripts/distillation/setup.sh first" >&2
+    exit 1
+fi
+python scripts/train_distillation.py --config "$config" "$@"
+echo "Training complete: results/pdd_training/student.ckpt"

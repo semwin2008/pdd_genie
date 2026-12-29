@@ -28,85 +28,61 @@ Cα или атом условного фрагмента. Single/pair embedding
 
 ## Окружение и данные
 
-Ниже команды для свежей Ubuntu 22.04 x86-64 после клонирования репозитория.
-На GPU VM сначала проверьте `nvidia-smi`. Для указанной сборки PyTorch
-используется драйвер с поддержкой CUDA 12.8 или новее. Отдельный CUDA Toolkit
-для обучения и генерации не требуется.
+Запускайте из корня репозитория на Ubuntu 22.04 x86-64 с NVIDIA GPU и
+драйвером, поддерживающим CUDA 12.8. После клонирования на чистом сервере
+выполните три команды по порядку:
 
 ```bash
-# На Ubuntu выполните от root или добавьте sudo перед командами apt-get.
-apt-get update
-apt-get install -y ca-certificates curl wget git build-essential
-
-curl -fL --retry 3 -o /tmp/genie-miniforge.sh \
-  https://github.com/conda-forge/miniforge/releases/latest/download/Miniforge3-Linux-x86_64.sh
-bash /tmp/genie-miniforge.sh -b -p "$HOME/miniforge3"
-source "$HOME/miniforge3/etc/profile.d/conda.sh"
-conda create -y -n genie3 python=3.10 pip
-conda activate genie3
-
-python -m pip install --index-url https://download.pytorch.org/whl/cu128 torch==2.7.1
-python -m pip install -e .
-python -c 'import torch; print(torch.__version__, torch.cuda.get_device_name()); print(torch.ones(1, device="cuda") + 1)'
-bash scripts/setup/download.sh --weights
+bash scripts/distillation/setup.sh
 ```
 
-Для новой SSH-сессии повторите `source "$HOME/miniforge3/etc/profile.d/conda.sh"`
-и `conda activate genie3`. Загрузка весов выполняется через `hf` из окружения.
-Официальный teacher v1 сохраняется в `pretrained/v1/`.
-
-### Проверка обучения и генерации сразу после клонирования
-
-Подготовьте маленький AFDB-совместимый пример из структуры в репозитории,
-сделайте одно обновление студента с официальными весами Genie и запустите
-генерацию с параметром NFE:
+Скрипт устанавливает системные пакеты (от root либо через sudo), Miniforge,
+PyTorch CUDA 12.8, Genie, CUDA Toolkit для OpenFold, ESMFold, ProteinMPNN,
+FoldSeek и отдельное окружение ColabFold. Он скачивает официальные веса
+teacher и манифесты, затем готовит локальные структуры и конфигурацию.
+Повторный запуск использует уже скачанный архив и существующие окружения.
+Подробные логи установщика находятся в `logs/setup/`.
 
 ```bash
-python -m unittest discover -s tests -v
-python scripts/setup/prepare_distillation_smoke.py
-python scripts/train_distillation.py --config results/pdd_smoke/distillation.yaml
-python scripts/evaluate_distillation.py \
-  --config results/pdd_smoke/distillation.yaml \
-  --checkpoint results/pdd_smoke/training/student.ckpt \
-  --model both --NFE 4 --teacher-nfe 8 --benchmarks unconditional motifbench \
-  --samples 1 --quick --generate-only --outdir results/pdd_smoke/generation
+bash scripts/distillation/train.sh
 ```
 
-Ожидаются `student.ckpt`, по одному PDB на модель и набор и
-`results/pdd_smoke/generation/comparison.csv`. Для повторной генерации задайте
-новый `--outdir`. Этот запуск проверяет загрузку весов, обучение, checkpoint
-и генерацию. Для оценки качества используйте полноценное обучение и folding.
+Обучение использует подготовленный конфиг и сохраняет
+`results/pdd_training/student.ckpt`. По умолчанию конфиг рассчитан на 1000
+шагов. Для короткой проверки установки можно задать переменную окружения
+`PDD_MAX_STEPS=8` перед первым скриптом. Число шагов записывается в
+подготовленный конфиг.
 
-### Обучение на структурах из манифестов
+```bash
+bash scripts/distillation/test.sh
+```
 
-Подготовьте стартовую выборку из двух источников. [EMBL-EBI архивирует AFDB v4
+Скрипт выполняет unit-тесты, затем генерирует и оценивает teacher и student
+на unconditional, MotifBench, RSVF и BinderBench по одному примеру.
+Результат сохраняется в новом каталоге
+`results/pdd_validation_ГГГГММДД_ЧЧММСС/comparison.csv`.
+Для своего каталога задайте `PDD_TEST_OUTDIR`; существующие результаты
+оценки не перезаписываются. Скрипты сами активируют нужное окружение, поэтому
+работают и в новой SSH-сессии.
+
+### Источники структур и масштабирование
+
+Скрипт установки готовит стартовую выборку из двух источников.
+[EMBL-EBI архивирует AFDB v4
 по протеомам](https://www.ebi.ac.uk/pdbe/news/alphafold-database-release-notes).
-Для примера используется протеом *Methanocaldococcus jannaschii*.
+Используется протеом *Methanocaldococcus jannaschii*.
 [Зеркало Pinder 2024-02](https://github.com/pinder-org/pinder/blob/main/src/pinder-core/pinder/core/utils/dataset.py)
 отдаёт отдельные PDB по `id`, поэтому архив всего Pinder скачивать не требуется.
 
-```bash
-bash scripts/setup/download.sh --data
-mkdir -p data/train/source_archives
-archive=UP000000805_243232_METJA_v4.tar
-curl -fL --retry 3 -o "data/train/source_archives/$archive" \
-  "http://ftp.ebi.ac.uk/pub/databases/alphafold/v4/$archive"
-python scripts/setup/prepare_distillation_data.py \
-  --afdb-archive "data/train/source_archives/$archive" --max-steps 8
-python scripts/train_distillation.py --config data/train/pdd_prepared/distillation.yaml
-```
-
-Скрипт берёт до 16 точных совпадений AFDB v4 по `name` и до 128 Pinder
+Подготовка берёт до 16 точных совпадений AFDB v4 по `name` и до 128 Pinder
 по `id`, по одному Pinder-димеру на кластер. Он проверяет длины и пригодность
 для парсера Genie, сохраняет локальные манифесты и отдельный конфиг в
-`data/train/pdd_prepared/`. Исходные `info.csv` сохраняются. В примере предел
-составляет 192 остатка на структуру или димер. После обучения checkpoint
-находится в `results/pdd_training/student.ckpt`.
+`data/train/pdd_prepared/`. Исходные `info.csv` сохраняются. Предел
+составляет 192 остатка на структуру или димер.
 
-Для более длинного запуска задайте большее `--max-steps` при подготовке.
-Для расширения набора передайте несколько совместимых архивов v4 после
-`--afdb-archive`, увеличьте `--afdb-limit` и `--pinder-limit`.
-Стартовая выборка проверяет обучение на реальных структурах. Она покрывает
+Для расширения набора скрипт подготовки принимает несколько совместимых архивов
+AFDB v4 и параметры `--afdb-limit`, `--pinder-limit`. После расширения данных
+повторите обучение и проверку. Стартовая выборка покрывает
 малую часть официальных списков и не воспроизводит исходную предобработку Pinder.
 
 Для полного корпуса стандартный `distillation.yaml` ожидает все выбранные
@@ -115,67 +91,16 @@ python scripts/train_distillation.py --config data/train/pdd_prepared/distillati
 но выдача отдельных объектов на проверенной VM потребовала авторизации.
 Для полного Pinder учитывайте [размер официального архива и распаковки](https://pinder-org.github.io/pinder/source/pinder.core.index.html).
 
-### Валидация checkpoint из подготовленного набора
-
-После установки инструментов оценки из следующего раздела выполните:
-
-```bash
-python scripts/evaluate_distillation.py \
-  --config data/train/pdd_prepared/distillation.yaml \
-  --checkpoint results/pdd_training/student.ckpt \
-  --model both --NFE 4 --teacher-nfe 8 \
-  --benchmarks unconditional motifbench rsvf binderbench \
-  --samples 1 --quick --outdir results/pdd_prepared_validation
-```
-
-Сводка будет в `results/pdd_prepared_validation/comparison.csv`. Режим
-`--quick` проверяет один пример на набор для каждой модели. Для оценки качества
-после более длинного обучения увеличьте число образцов и уберите `--quick`.
-
 ### Инструменты оценки
 
-Для оценки с ProteinMPNN и ESMFold OpenFold нужно собрать с CUDA Toolkit.
-На RTX 50xx системный `nvcc` 12.3, если он есть в образе, не поддерживает
-`sm_120`. Для описанного окружения используйте Toolkit 12.8 в Miniforge:
-
-```bash
-conda install -y -c nvidia 'cuda-toolkit=12.8'
-export CUDA_HOME="$CONDA_PREFIX"
-"$CUDA_HOME/bin/nvcc" --version
-bash scripts/setup/setup.sh --skip-colabfold
-conda deactivate
-conda activate genie3
-```
-
-Для BinderBench установите ColabFold в отдельное окружение. Такой запуск
-использует subprocess, а зависимости CUDA для JAX и PyTorch остаются в своих
-окружениях:
-
-```bash
-bash scripts/setup/setup_colabfold_pdd.sh
-export GENIE3_COLABFOLD_BATCH="$PWD/packages/colabfold-pdd/colabfold_batch"
-```
-
-В новой SSH-сессии повторите этот `export` из корня проекта. Установщик Genie
-пишет подробный вывод в `logs/setup/`. ESMFold и ColabFold скачивают веса при
-первом запуске. Загрузка ESMFold использует отображение checkpoint в память
-и загружает ESM-2 сразу в FP16, чтобы снизить пиковый расход RAM.
-
-Проверка пути от генерации до `info.csv` после короткого обучения:
-
-```bash
-python scripts/evaluate_distillation.py \
-  --config results/pdd_smoke/distillation.yaml \
-  --checkpoint results/pdd_smoke/training/student.ckpt \
-  --model both --NFE 4 --teacher-nfe 8 \
-  --benchmarks unconditional motifbench rsvf binderbench \
-  --samples 1 --quick --outdir results/pdd_smoke/evaluation
-```
-
-Если ставили только ESMFold, исключите `binderbench` из команды. Режим
-`--quick` выбирает одну длину или задачу на набор и одну последовательность
-ProteinMPNN на структуру. В BinderBench он также задаёт одну модель AlphaFold
-с одним recycle.
+Для оценки с ProteinMPNN и ESMFold OpenFold собирается с CUDA Toolkit 12.8.
+На RTX 50xx системный `nvcc` 12.3 не поддерживает `sm_120`. ColabFold
+работает в отдельном окружении, так как JAX и PyTorch используют разные сборки
+cuDNN. ESMFold и ColabFold скачивают веса при первом запуске. Загрузка
+ESMFold использует отображение checkpoint в память и FP16 для снижения пикового
+расхода RAM. Проверка выбирает одну задачу на набор и одну последовательность
+ProteinMPNN на структуру; BinderBench использует одну модель AlphaFold с одним
+recycle.
 
 Наборы задач уже находятся в репозитории:
 
@@ -186,14 +111,16 @@ ProteinMPNN на структуру. В BinderBench он также задаёт
 | rsvf | 15 задач с комбинациями мотивов RSVF | ProteinMPNN + ESMFold |
 | binderbench | 10 задач с target и hotspot | ProteinMPNN + ColabFold |
 
-По умолчанию скрипт использует все задачи набора. Параметр `--samples` задаёт количество
-образцов на каждую длину или задачу, а не на весь набор. Набор с пятью образцами
-на задачу подходит для проверки запуска; для сравнения качества увеличьте
-число образцов и повторите сравнение с несколькими seed.
+Нижележащий оценщик поддерживает все задачи набора. Параметр `--samples`
+задаёт количество образцов на каждую длину или задачу, а не на весь набор.
+Третий скрипт выбирает по одной задаче и одному образцу для проверки
+работоспособности; для оценки качества нужен более долгий запуск и несколько seed.
 
 ## Конфигурация и обучение
 
-Основной файл — `distillation.yaml`:
+Для трёх команд выше используется
+`data/train/pdd_prepared/distillation.yaml`, созданный при установке.
+Шаблон полного обучения находится в `distillation.yaml`:
 
 | Поле | Назначение |
 |---|---|
@@ -215,10 +142,6 @@ ProteinMPNN на структуру. В BinderBench он также задаёт
 измерить. Уменьшайте длины, batch или `max_n_token` при нехватке GPU-памяти.
 Маски паддинга поддерживаются, поэтому BATCH_SIZE может быть больше единицы.
 
-```bash
-python scripts/train_distillation.py --config distillation.yaml
-```
-
 Обучение использует один GPU. `results/pdd_training/logs/` содержит CSV с лоссом.
 Периодические Lightning checkpoints находятся в `results/pdd_training/checkpoints/`.
 После завершения сохраняется **несжатый** `results/pdd_training/student.ckpt`.
@@ -226,30 +149,16 @@ python scripts/train_distillation.py --config distillation.yaml
 конфигурацию PDD; также сохраняются optimizer, шаг, состояние загрузчика и RNG.
 Веса teacher в student checkpoint не дублируются. Fusion при сохранении не происходит.
 
-Продолжить прерванный запуск с тем же `distillation.yaml`:
-
-```bash
-python scripts/train_distillation.py --config distillation.yaml \
-  --resume results/pdd_training/checkpoints/last.ckpt
-```
-
-Для возобновления нужны исходные веса teacher и тот же набор данных. Проверяется
-совпадение конфигурации. Для student inference достаточно собственного checkpoint:
+Для продолжения прерванного запуска скрипт обучения принимает
+`--resume results/pdd_training/checkpoints/last.ckpt`. Нужны исходные веса
+teacher, тот же набор данных и неизменённый конфиг. Для student inference
+достаточно собственного checkpoint:
 архитектура и веса находятся внутри него, файлы весов teacher не загружаются.
 
 ## Сравнение teacher и student
 
-Запустить генерацию и штатную оценку на всех четырёх наборах:
-
-```bash
-python scripts/evaluate_distillation.py --config distillation.yaml \
-  --checkpoint results/pdd_training/student.ckpt \
-  --model both --NFE 4 --teacher-nfe 100 \
-  --benchmarks unconditional motifbench rsvf binderbench \
-  --samples 5 --seed 100 --outdir results/pdd_nfe4_seed100
-```
-
-Здесь student делает ровно 4 вызова backbone, teacher — 100. NFE относится к
+Скрипт проверки запускает генерацию и штатную оценку на всех четырёх наборах.
+Student делает 4 вызова backbone, teacher — 8. NFE относится к
 интегрированию структуры: дополнительных вызовов Genie для декодирования
 последовательности нет, обе модели используют одинаковый ProteinMPNN при оценке.
 У teacher используется детерминированный DDIM (`eta=0`, `direction_scale=1`),
@@ -257,44 +166,28 @@ python scripts/evaluate_distillation.py --config distillation.yaml \
 в исходных примерах Genie task-specific `direction_scale=0.8/0.1/0.0`;
 результаты этого сравнения нельзя выдавать за воспроизведение их метрик.
 
-Для другой скорости повторно обучать student не требуется:
-
-```bash
-python scripts/evaluate_distillation.py --config distillation.yaml \
-  --checkpoint results/pdd_training/student.ckpt \
-  --model student --NFE 8 --benchmarks unconditional motifbench \
-  --samples 5 --seed 100 --outdir results/pdd_nfe8_seed100
-```
-
+Для другой скорости повторно обучать student не требуется.
 При N=64, L_min=1, L_max=64 допустимы NFE=1,2,4,8,16,32,64.
 В общем случае NFE должен делить N; L=N/NFE должен быть кратен L_min и не
 превышать L_max. Недопустимые значения отклоняются до генерации. Проверка использует
 конфигурацию из сохранённого student, даже если текущий YAML уже отредактирован.
 
-Быстрая проверка только генерации без ProteinMPNN/folding:
-
-```bash
-python scripts/evaluate_distillation.py --config distillation.yaml \
-  --checkpoint results/pdd_training/student.ckpt --model both --NFE 4 \
-  --teacher-nfe 100 --benchmarks unconditional --samples 1 \
-  --generate-only --outdir results/pdd_generation_check
-```
-
-Каждый запуск требует новую `--outdir` для каждой пары модель/набор:
-существующие результаты не перезаписываются. Teacher можно запустить отдельно
-через `--model teacher` (student checkpoint тогда не требуется).
+Каждый запуск оценки требует новый выходной каталог: существующие результаты
+не перезаписываются. Скрипт проверки создаёт его автоматически.
+Для дополнительных экспериментов нижележащий оценщик принимает режимы
+`--model teacher`, `--model student` и `--generate-only`.
 Загрузка модели, генерация, folding и reduce запускаются в отдельных процессах,
 чтобы освобождать GPU-память между этапами.
 
 ## Где смотреть результаты
 
 ```text
-results/pdd_nfe4_seed100/
+results/pdd_validation_ГГГГММДД_ЧЧММСС/
   comparison.csv
   comparison.json
-  unconditional/teacher_nfe100/
+  unconditional/teacher_nfe8/
   unconditional/student_nfe4/
-  motifbench/teacher_nfe100/
+  motifbench/teacher_nfe8/
   motifbench/student_nfe4/
   rsvf/...
   binderbench/...
@@ -316,15 +209,9 @@ results/pdd_nfe4_seed100/
 внутри `results` позволяют сравнить разнообразие. Это вычислительная проверка,
 экспериментальная валидация связывания в этот процесс не входит.
 
-Если folding прервался, повторите его для сохранённого эксперимента:
-
-```bash
-genie3 evaluate -c results/pdd_nfe4_seed100/unconditional/student_nfe4/experiment.yaml
-genie3 evaluate --reduce -c results/pdd_nfe4_seed100/unconditional/student_nfe4/experiment.yaml
-```
-
-При отдельном повторе оценки общий `comparison.csv` автоматически не обновляется;
-используйте обновлённые CSV в `results` соответствующего эксперимента.
+Если folding прервался, нижележащий оценщик Genie позволяет повторить оценку
+сохранённого эксперимента. При отдельном повторе общий `comparison.csv`
+автоматически не обновляется; используйте CSV в `results` эксперимента.
 
 ## Как реализованы скорости, индексы и fusion
 
@@ -374,13 +261,7 @@ Loss — MSE выбранной головы k по допустимым ато�
 
 ## Проверки реализации
 
-После установки окружения:
-
-```bash
-python -m unittest discover -s tests -v
-```
-
-Тесты используют уменьшенную архитектуру из реальных модулей Genie с тестовыми
+Скрипт проверки запускает тесты на уменьшенной архитектуре из реальных модулей Genie с тестовыми
 весами. Они проверяют соответствие расписания, преобразование исходного выхода
 в скорость и DDIM-переход, fusion на неравномерной сетке, точное число NFE,
 градиенты student при замороженном teacher, маски паддинга и загрузку всех голов
