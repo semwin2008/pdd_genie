@@ -118,6 +118,8 @@ def main():
     parser.add_argument("--teacher-nfe", type=int, default=100)
     parser.add_argument("--benchmarks", nargs="+", choices=tuple(BENCHMARKS), default=list(BENCHMARKS))
     parser.add_argument("--samples", type=int, default=5, help="Per length or per problem")
+    parser.add_argument("--max-tasks", type=int,
+                        help="Maximum lengths or problems per benchmark, shared by teacher and student")
     parser.add_argument("--seed", type=int, default=100)
     parser.add_argument("--outdir", default="results/pdd_comparison")
     parser.add_argument("--generate-only", action="store_true")
@@ -129,6 +131,10 @@ def main():
     args = parser.parse_args()
     if min(args.NFE, args.teacher_nfe, args.samples) < 1:
         parser.error("NFE, teacher-nfe and samples must be positive")
+    if args.max_tasks is not None and args.max_tasks < 1:
+        parser.error("max-tasks must be positive")
+    if args.quick and args.max_tasks is not None:
+        parser.error("Choose either --quick or --max-tasks")
     if args.worker_config:
         generate(args)
         return
@@ -173,6 +179,20 @@ def main():
                     generation["dataset"]["selections"] = "01_2"
             if benchmark == "unconditional" and not args.quick:
                 generation["dataset"].update(min_length=100, max_length=300, length_step=100)
+            if args.max_tasks is not None:
+                if benchmark == "unconditional":
+                    lengths = range(
+                        generation["dataset"]["min_length"],
+                        generation["dataset"]["max_length"] + 1,
+                        generation["dataset"]["length_step"],
+                    )
+                    generation["dataset"]["max_length"] = list(lengths)[:args.max_tasks][-1]
+                else:
+                    problems_dir = Path(experiment["paths"]["dataset"]) / "problems"
+                    problems = sorted(path.stem for path in problems_dir.glob("*.json"))
+                    if not problems:
+                        raise FileNotFoundError(f"No benchmark problems found in {problems_dir}")
+                    generation["dataset"]["selections"] = ",".join(problems[:args.max_tasks])
             config_path = root / "experiment.yaml"
             config_path.write_text(yaml.safe_dump(experiment, sort_keys=False), encoding="utf-8")
             command = [sys.executable, str(Path(__file__).resolve()), "--config", args.config,

@@ -34,9 +34,13 @@ case "${PDD_TEST_MODE:-broad}" in
     full) eval_options=() ;;
     *) echo "PDD_TEST_MODE must be broad, quick, or full" >&2; exit 1 ;;
 esac
+task_options=()
+if [ -n "${PDD_TEST_MAX_TASKS:-}" ]; then
+    task_options=(--max-tasks "$PDD_TEST_MAX_TASKS")
+fi
 python scripts/evaluate_distillation.py \
     --config "$config" --checkpoint "$checkpoint" \
     --model both --NFE 4 --teacher-nfe "${PDD_TEACHER_NFE:-4}" \
     --benchmarks unconditional motifbench rsvf binderbench \
-    --samples "${PDD_TEST_SAMPLES:-1}" "${eval_options[@]}" --outdir "$outdir"
+    --samples "${PDD_TEST_SAMPLES:-1}" "${eval_options[@]}" "${task_options[@]}" --outdir "$outdir"
 echo "Validation complete: $outdir/comparison.csv"
