@@ -77,21 +77,60 @@ python scripts/evaluate_distillation.py \
 новый `--outdir`. Этот запуск проверяет загрузку весов, обучение, checkpoint
 и генерацию. Для оценки качества используйте полноценное обучение и folding.
 
-### Данные полноценного обучения
+### Обучение на структурах из манифестов
 
-`bash scripts/setup/download.sh --data` скачивает опубликованные манифесты.
-В `yeqinglin/genie3` для этих тренировочных наборов опубликованы `info.csv`.
-Структуры нужно предоставить отдельно, согласовав имена с колонками `name`
-у AFDB и `id` у Pinder. Перед полным обучением должны существовать:
+Подготовьте стартовую выборку из двух источников. [EMBL-EBI архивирует AFDB v4
+по протеомам](https://www.ebi.ac.uk/pdbe/news/alphafold-database-release-notes).
+Для примера используется протеом *Methanocaldococcus jannaschii*.
+[Зеркало Pinder 2024-02](https://github.com/pinder-org/pinder/blob/main/src/pinder-core/pinder/core/utils/dataset.py)
+отдаёт отдельные PDB по `id`, поэтому архив всего Pinder скачивать не требуется.
 
-```text
-pretrained/v1/config.yaml
-pretrained/v1/checkpoints/step=600000.ckpt
-data/train/afdbreps_l-512_plddt-70/info.csv
-data/train/afdbreps_l-512_plddt-70/pdbs/*.pdb.gz
-data/train/pinder/2024-02/info.csv
-data/train/pinder/2024-02/filtered_pdbs/*.pdb
+```bash
+bash scripts/setup/download.sh --data
+mkdir -p data/train/source_archives
+archive=UP000000805_243232_METJA_v4.tar
+curl -fL --retry 3 -o "data/train/source_archives/$archive" \
+  "http://ftp.ebi.ac.uk/pub/databases/alphafold/v4/$archive"
+python scripts/setup/prepare_distillation_data.py \
+  --afdb-archive "data/train/source_archives/$archive" --max-steps 8
+python scripts/train_distillation.py --config data/train/pdd_prepared/distillation.yaml
 ```
+
+Скрипт берёт до 16 точных совпадений AFDB v4 по `name` и до 128 Pinder
+по `id`, по одному Pinder-димеру на кластер. Он проверяет длины и пригодность
+для парсера Genie, сохраняет локальные манифесты и отдельный конфиг в
+`data/train/pdd_prepared/`. Исходные `info.csv` сохраняются. В примере предел
+составляет 192 остатка на структуру или димер. После обучения checkpoint
+находится в `results/pdd_training/student.ckpt`.
+
+Для более длинного запуска задайте большее `--max-steps` при подготовке.
+Для расширения набора передайте несколько совместимых архивов v4 после
+`--afdb-archive`, увеличьте `--afdb-limit` и `--pinder-limit`.
+Стартовая выборка проверяет обучение на реальных структурах. Она покрывает
+малую часть официальных списков и не воспроизводит исходную предобработку Pinder.
+
+Для полного корпуса стандартный `distillation.yaml` ожидает все выбранные
+фильтрами структуры в `data/train/afdbreps_l-512_plddt-70/pdbs/` и
+`data/train/pinder/2024-02/filtered_pdbs/`. Google Cloud хранит [полный AFDB v4](https://github.com/google-deepmind/alphafold/tree/main/afdb),
+но выдача отдельных объектов на проверенной VM потребовала авторизации.
+Для полного Pinder учитывайте [размер официального архива и распаковки](https://pinder-org.github.io/pinder/source/pinder.core.index.html).
+
+### Валидация checkpoint из подготовленного набора
+
+После установки инструментов оценки из следующего раздела выполните:
+
+```bash
+python scripts/evaluate_distillation.py \
+  --config data/train/pdd_prepared/distillation.yaml \
+  --checkpoint results/pdd_training/student.ckpt \
+  --model both --NFE 4 --teacher-nfe 8 \
+  --benchmarks unconditional motifbench rsvf binderbench \
+  --samples 1 --quick --outdir results/pdd_prepared_validation
+```
+
+Сводка будет в `results/pdd_prepared_validation/comparison.csv`. Режим
+`--quick` проверяет один пример на набор для каждой модели. Для оценки качества
+после более длинного обучения увеличьте число образцов и уберите `--quick`.
 
 ### Инструменты оценки
 
