@@ -18,7 +18,7 @@ def main():
     import torch
     from lightning import LightningModule, Trainer, seed_everything
     from lightning.pytorch.callbacks import ModelCheckpoint
-    from lightning.pytorch.loggers import CSVLogger
+    from lightning.pytorch.loggers import CSVLogger, TensorBoardLogger
     from ml_collections import ConfigDict
     from genie3.generation.config.data.registry import get_data_config
     from genie3.generation.data.data_module import GenieDataModule
@@ -115,7 +115,10 @@ def main():
         accumulate_grad_batches=config.get("accumulate_grad_batches", 1),
         gradient_clip_val=config.get("gradient_clip_val", 1.0),
         log_every_n_steps=1,
-        logger=CSVLogger(str(outdir), name="logs"),
+        logger=[
+            CSVLogger(str(outdir), name="logs"),
+            TensorBoardLogger(str(outdir), name="tensorboard", flush_secs=5),
+        ],
         callbacks=[ModelCheckpoint(
             dirpath=str(outdir / "checkpoints"), filename="step={step}",
             auto_insert_metric_name=False, save_top_k=-1, save_last=True,

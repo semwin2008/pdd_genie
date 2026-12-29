@@ -143,7 +143,11 @@ recycle.
 измерить. Уменьшайте длины, batch или `max_n_token` при нехватке GPU-памяти.
 Маски паддинга поддерживаются, поэтому BATCH_SIZE может быть больше единицы.
 
-Обучение использует один GPU. `results/pdd_training/logs/` содержит CSV с лоссом.
+Обучение использует один GPU. `results/pdd_training/logs/` содержит CSV с лоссом,
+а `results/pdd_training/tensorboard/` — события TensorBoard с графиком
+`train/pdd_loss`. TensorBoard может читать этот каталог во время обучения;
+для просмотра с другого компьютера подключайте его через SSH-туннель к
+`127.0.0.1:6006`. Каждый запуск создаёт новую версию журнала.
 Периодические Lightning checkpoints находятся в `results/pdd_training/checkpoints/`.
 После завершения сохраняется **несжатый** `results/pdd_training/student.ckpt`.
 Он содержит все N голов, backbone, архитектуру Genie, временную сетку и
