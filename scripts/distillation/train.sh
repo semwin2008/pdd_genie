@@ -15,8 +15,8 @@ set -u
 
 config=data/train/pdd_prepared/distillation.yaml
 if [ ! -f "$config" ]; then
-    echo "Missing $config; run bash scripts/distillation/setup.sh first" >&2
-    exit 1
+    echo "Missing $config; preparing AFDB/Pinder data now." >&2
+    bash scripts/distillation/prepare_data.sh
 fi
 python scripts/train_distillation.py --config "$config" "$@"
 echo "Training complete: results/pdd_training/student.ckpt"
