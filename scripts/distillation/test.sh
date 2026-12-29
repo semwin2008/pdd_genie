@@ -28,9 +28,15 @@ export OMP_NUM_THREADS="${OMP_NUM_THREADS:-4}"
 
 python -m unittest discover -s tests -v
 outdir="${PDD_TEST_OUTDIR:-results/pdd_validation_$(date +%Y%m%d_%H%M%S)}"
+case "${PDD_TEST_MODE:-broad}" in
+    broad) eval_options=(--fast-folding) ;;
+    quick) eval_options=(--quick) ;;
+    full) eval_options=() ;;
+    *) echo "PDD_TEST_MODE must be broad, quick, or full" >&2; exit 1 ;;
+esac
 python scripts/evaluate_distillation.py \
     --config "$config" --checkpoint "$checkpoint" \
     --model both --NFE 4 --teacher-nfe 8 \
     --benchmarks unconditional motifbench rsvf binderbench \
-    --samples 1 --quick --outdir "$outdir"
+    --samples "${PDD_TEST_SAMPLES:-1}" "${eval_options[@]}" --outdir "$outdir"
 echo "Validation complete: $outdir/comparison.csv"

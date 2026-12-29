@@ -122,6 +122,8 @@ def main():
     parser.add_argument("--outdir", default="results/pdd_comparison")
     parser.add_argument("--generate-only", action="store_true")
     parser.add_argument("--quick", action="store_true", help="Use one length or problem per benchmark and one inverse-folded sequence per design")
+    parser.add_argument("--fast-folding", action="store_true",
+                        help="Evaluate every task, but use one inverse-folded sequence and one AlphaFold model/recycle for binders")
     parser.add_argument("--accelerator", choices=("gpu", "cpu"), default="gpu")
     parser.add_argument("--worker-config", help=argparse.SUPPRESS)
     args = parser.parse_args()
@@ -159,11 +161,11 @@ def main():
             generation["base"] = config["teacher"]
             generation["dataset"]["n_sample"] = args.samples
             generation["dataset"]["batch_size"] = 1
-            if args.quick:
+            if args.quick or args.fast_folding:
                 experiment["evaluation"].setdefault("inverse_folding", {})["num_seq"] = 1
                 if benchmark == "binderbench":
                     experiment["evaluation"]["folding"].update(num_models=1, num_recycles=1)
-            else:
+            if not args.quick:
                 generation["dataset"].pop("selections", None)
             if benchmark == "rsvf":
                 experiment["paths"]["dataset"] = "data/design/motif_scaffolding/rsvf"
