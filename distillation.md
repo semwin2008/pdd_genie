@@ -28,23 +28,61 @@ Cα или атом условного фрагмента. Single/pair embedding
 
 ## Окружение и данные
 
-Установите Miniconda, Git и драйвер NVIDIA, затем:
+Ниже команды для свежей Ubuntu 22.04 x86-64 после клонирования репозитория.
+На GPU VM сначала проверьте `nvidia-smi`. Для указанной сборки PyTorch
+используется драйвер с поддержкой CUDA 12.8 или новее. Отдельный CUDA Toolkit
+для обучения и генерации не требуется.
 
 ```bash
-git clone https://github.com/semwin2008/pdd_genie.git
-cd pdd_genie
-bash scripts/setup/setup.sh
+# На Ubuntu выполните от root или добавьте sudo перед командами apt-get.
+apt-get update
+apt-get install -y ca-certificates curl wget git build-essential
+
+curl -fL --retry 3 -o /tmp/genie-miniforge.sh \
+  https://github.com/conda-forge/miniforge/releases/latest/download/Miniforge3-Linux-x86_64.sh
+bash /tmp/genie-miniforge.sh -b -p "$HOME/miniforge3"
+source "$HOME/miniforge3/etc/profile.d/conda.sh"
+conda create -y -n genie3 python=3.10 pip
 conda activate genie3
+
+python -m pip install --index-url https://download.pytorch.org/whl/cu128 torch==2.7.1
+python -m pip install -e .
+python -c 'import torch; print(torch.__version__, torch.cuda.get_device_name()); print(torch.ones(1, device="cuda") + 1)'
 bash scripts/setup/download.sh --weights
-bash scripts/setup/download.sh --data
 ```
 
-Используйте checkout с файлами реализации из этой задачи. `setup.sh` создаёт
-окружение `genie3`, устанавливает пакет в editable-режиме и внешние инструменты
-оценки. Подробный лог установщика находится в `logs/setup/`. Для подробного
-вывода есть `bash scripts/setup/setup.sh --verbose`.
+Для новой SSH-сессии повторите `source "$HOME/miniforge3/etc/profile.d/conda.sh"`
+и `conda activate genie3`. Загрузка весов выполняется через `hf` из окружения.
+Официальный teacher v1 сохраняется в `pretrained/v1/`.
 
-Перед обучением должны существовать:
+### Проверка обучения и генерации сразу после клонирования
+
+Подготовьте маленький AFDB-совместимый пример из структуры в репозитории,
+сделайте одно обновление студента с официальными весами Genie и запустите
+генерацию с параметром NFE:
+
+```bash
+python -m unittest discover -s tests -v
+python scripts/setup/prepare_distillation_smoke.py
+python scripts/train_distillation.py --config results/pdd_smoke/distillation.yaml
+python scripts/evaluate_distillation.py \
+  --config results/pdd_smoke/distillation.yaml \
+  --checkpoint results/pdd_smoke/training/student.ckpt \
+  --model both --NFE 4 --teacher-nfe 8 --benchmarks unconditional motifbench \
+  --samples 1 --quick --generate-only --outdir results/pdd_smoke/generation
+```
+
+Ожидаются `student.ckpt`, по одному PDB на модель и набор и
+`results/pdd_smoke/generation/comparison.csv`. Для повторной генерации задайте
+новый `--outdir`. Этот запуск проверяет загрузку весов, обучение, checkpoint
+и генерацию. Для оценки качества используйте полноценное обучение и folding.
+
+### Данные полноценного обучения
+
+`bash scripts/setup/download.sh --data` скачивает опубликованные манифесты.
+В `yeqinglin/genie3` для этих тренировочных наборов опубликованы `info.csv`.
+Структуры нужно предоставить отдельно, согласовав имена с колонками `name`
+у AFDB и `id` у Pinder. Перед полным обучением должны существовать:
 
 ```text
 pretrained/v1/config.yaml
@@ -55,13 +93,50 @@ data/train/pinder/2024-02/info.csv
 data/train/pinder/2024-02/filtered_pdbs/*.pdb
 ```
 
-Архивы весов и данных скачиваются из `yeqinglin/genie3` на Hugging Face.
-`info.csv` должен сопровождаться структурами, одних манифестов недостаточно.
-Проверьте доступность GPU:
+### Инструменты оценки
+
+Для оценки с ProteinMPNN и ESMFold OpenFold нужно собрать с CUDA Toolkit.
+На RTX 50xx системный `nvcc` 12.3, если он есть в образе, не поддерживает
+`sm_120`. Для описанного окружения используйте Toolkit 12.8 в Miniforge:
 
 ```bash
-python -c "import torch; print(torch.__version__, torch.cuda.is_available())"
+conda install -y -c nvidia 'cuda-toolkit=12.8'
+export CUDA_HOME="$CONDA_PREFIX"
+"$CUDA_HOME/bin/nvcc" --version
+bash scripts/setup/setup.sh --skip-colabfold
+conda deactivate
+conda activate genie3
 ```
+
+Для BinderBench установите ColabFold в отдельное окружение. Такой запуск
+использует subprocess, а зависимости CUDA для JAX и PyTorch остаются в своих
+окружениях:
+
+```bash
+bash scripts/setup/setup_colabfold_pdd.sh
+export GENIE3_COLABFOLD_BATCH="$PWD/packages/colabfold-pdd/colabfold_batch"
+```
+
+В новой SSH-сессии повторите этот `export` из корня проекта. Установщик Genie
+пишет подробный вывод в `logs/setup/`. ESMFold и ColabFold скачивают веса при
+первом запуске. Загрузка ESMFold использует отображение checkpoint в память
+и загружает ESM-2 сразу в FP16, чтобы снизить пиковый расход RAM.
+
+Проверка пути от генерации до `info.csv` после короткого обучения:
+
+```bash
+python scripts/evaluate_distillation.py \
+  --config results/pdd_smoke/distillation.yaml \
+  --checkpoint results/pdd_smoke/training/student.ckpt \
+  --model both --NFE 4 --teacher-nfe 8 \
+  --benchmarks unconditional motifbench rsvf binderbench \
+  --samples 1 --quick --outdir results/pdd_smoke/evaluation
+```
+
+Если ставили только ESMFold, исключите `binderbench` из команды. Режим
+`--quick` выбирает одну длину или задачу на набор и одну последовательность
+ProteinMPNN на структуру. В BinderBench он также задаёт одну модель AlphaFold
+с одним recycle.
 
 Наборы задач уже находятся в репозитории:
 
@@ -72,7 +147,7 @@ python -c "import torch; print(torch.__version__, torch.cuda.is_available())"
 | rsvf | 15 задач с комбинациями мотивов RSVF | ProteinMPNN + ESMFold |
 | binderbench | 10 задач с target и hotspot | ProteinMPNN + ColabFold |
 
-Скрипт использует все задачи набора. Параметр `--samples` задаёт количество
+По умолчанию скрипт использует все задачи набора. Параметр `--samples` задаёт количество
 образцов на каждую длину или задачу, а не на весь набор. Набор с пятью образцами
 на задачу подходит для проверки запуска; для сравнения качества увеличьте
 число образцов и повторите сравнение с несколькими seed.
@@ -195,9 +270,10 @@ results/pdd_nfe4_seed100/
 Столбцы отсутствуют, если оценка не запускалась или метрика недоступна.
 
 Для unconditional основная метрика — `scrmsd` (меньше лучше), успех `scrmsd<2 Å`.
-Для motif сравнивайте также `motif_ca_rmsd` и `motif_aa_rmsd` и три штатных
+Для motif сравнивайте также `motif_calpha_rmsd`, `motif_backbone_rmsd`,
+`motif_allatom_rmsd` и три штатных
 критерия успеха scaffold. Для binder смотрите `complex_scrmsd`, `binder_ptm`,
-`min_interaction_pae` и `results/v0_success/success_info.csv`. Кластеры FoldSeek
+`min_interface_pae` и `results/v0_success/success_info.csv`. Кластеры FoldSeek
 внутри `results` позволяют сравнить разнообразие. Это вычислительная проверка,
 экспериментальная валидация связывания в этот процесс не входит.
 

@@ -90,7 +90,9 @@ def summarize(root, model, benchmark, nfe):
             import pandas as pd
             frame = pd.read_csv(info)
             row["evaluated"] = len(frame)
-            for metric in ("scrmsd", "avg_plddt", "motif_ca_rmsd", "motif_aa_rmsd",
+            for metric in ("scrmsd", "sctm", "avg_plddt", "motif_calpha_rmsd",
+                           "motif_backbone_rmsd", "motif_allatom_rmsd",
+                           "motif_ca_rmsd", "motif_aa_rmsd",
                            "complex_scrmsd", "binder_ptm", "min_interaction_pae", "min_interface_pae"):
                 if metric in frame:
                     mean = float(pd.to_numeric(frame[metric], errors="coerce").mean())
@@ -119,6 +121,7 @@ def main():
     parser.add_argument("--seed", type=int, default=100)
     parser.add_argument("--outdir", default="results/pdd_comparison")
     parser.add_argument("--generate-only", action="store_true")
+    parser.add_argument("--quick", action="store_true", help="Use one length or problem per benchmark and one inverse-folded sequence per design")
     parser.add_argument("--accelerator", choices=("gpu", "cpu"), default="gpu")
     parser.add_argument("--worker-config", help=argparse.SUPPRESS)
     args = parser.parse_args()
@@ -156,11 +159,17 @@ def main():
             generation["base"] = config["teacher"]
             generation["dataset"]["n_sample"] = args.samples
             generation["dataset"]["batch_size"] = 1
-            # Use all problems, rather than the single-problem quickstart selection.
-            generation["dataset"].pop("selections", None)
+            if args.quick:
+                experiment["evaluation"].setdefault("inverse_folding", {})["num_seq"] = 1
+                if benchmark == "binderbench":
+                    experiment["evaluation"]["folding"].update(num_models=1, num_recycles=1)
+            else:
+                generation["dataset"].pop("selections", None)
             if benchmark == "rsvf":
                 experiment["paths"]["dataset"] = "data/design/motif_scaffolding/rsvf"
-            if benchmark == "unconditional":
+                if args.quick:
+                    generation["dataset"]["selections"] = "01_2"
+            if benchmark == "unconditional" and not args.quick:
                 generation["dataset"].update(min_length=100, max_length=300, length_step=100)
             config_path = root / "experiment.yaml"
             config_path.write_text(yaml.safe_dump(experiment, sort_keys=False), encoding="utf-8")
@@ -169,11 +178,17 @@ def main():
                        "--teacher-nfe", str(args.teacher_nfe), "--seed", str(args.seed),
                        "--accelerator", args.accelerator, "--worker-config", str(config_path)]
             subprocess.run(command, check=True)
+            generated = summarize(root, model, benchmark, nfe)
+            if not generated or any(row["generated"] == 0 for row in generated):
+                raise RuntimeError(f"Generation produced no PDBs in {root}")
             if not args.generate_only:
                 # Each stage has its own process, releasing CUDA before folding.
                 base = [sys.executable, "-m", "genie3.cli", "evaluate", "-c", str(config_path)]
                 subprocess.run(base, check=True)
                 subprocess.run(base + ["--reduce"], check=True)
+                for row in generated:
+                    if not (Path(row["results"]) / "info.csv").is_file():
+                        raise RuntimeError(f"Genie did not produce evaluation metrics in {row['results']}")
             stats = {"model": model, "NFE": nfe, "seed": args.seed, "benchmark": benchmark,
                      "checkpoint": args.checkpoint if model == "student" else config["teacher"]["checkpoint"],
                      "solver": "pdd_fused_euler" if model == "student" else "deterministic_ddim"}

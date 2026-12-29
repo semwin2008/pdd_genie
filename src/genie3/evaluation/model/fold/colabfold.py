@@ -12,6 +12,7 @@ import glob
 import json
 import time
 import shutil
+import shlex
 import logging
 import subprocess
 import numpy as np
@@ -631,7 +632,7 @@ class ColabFoldHandler(FoldHandler):
         # Predict
         cmd = ' '.join([
             f'CUDA_VISIBLE_DEVICES={device_id}',
-            'colabfold_batch',
+            shlex.quote(os.environ.get('GENIE3_COLABFOLD_BATCH', 'colabfold_batch')),
             sequences_filepath,
             structures_dir,
             '--msa-mode single_sequence',
@@ -682,7 +683,7 @@ class ColabFoldHandler(FoldHandler):
 
         cmd = ' '.join([
             f'CUDA_VISIBLE_DEVICES={device_id}',
-            'colabfold_batch',
+            shlex.quote(os.environ.get('GENIE3_COLABFOLD_BATCH', 'colabfold_batch')),
             input_dir,
             structures_dir,
             '--calc-extra-ptm',
@@ -728,7 +729,7 @@ class ColabFoldHandler(FoldHandler):
 
         cmd = ' '.join([
             f'CUDA_VISIBLE_DEVICES={device_id}',
-            'colabfold_batch',
+            shlex.quote(os.environ.get('GENIE3_COLABFOLD_BATCH', 'colabfold_batch')),
             sequences_filepath,
             structures_dir,
             '--msa-mode single_sequence',

@@ -4,6 +4,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 VERBOSE=0
+SKIP_COLABFOLD=0
 LOG_DIR="$REPO_ROOT/logs/setup"
 LOG_FILE=""
 CURRENT_SECTION=""
@@ -51,15 +52,17 @@ run_logged() {
 usage() {
     cat <<'EOF'
 Usage:
-  bash scripts/setup/setup.sh [--verbose]
+  bash scripts/setup/setup.sh [--verbose] [--skip-colabfold]
 EOF
 }
 
-if [ $# -gt 0 ]; then
+while [ $# -gt 0 ]; do
     case "$1" in
         -v|--verbose)
             VERBOSE=1
-            shift
+            ;;
+        --skip-colabfold)
+            SKIP_COLABFOLD=1
             ;;
         -h|--help)
             usage
@@ -71,13 +74,8 @@ if [ $# -gt 0 ]; then
             exit 1
             ;;
     esac
-fi
-
-if [ $# -gt 0 ]; then
-    echo "Unknown extra arguments: $*" >&2
-    usage
-    exit 1
-fi
+    shift
+done
 
 ENV_NAME="genie3"
 CONDA_CREATE_ARGS=(python=3.10)
@@ -85,7 +83,9 @@ CONDA_PYTHON=""
 mkdir -p "$LOG_DIR"
 LOG_FILE="$LOG_DIR/$(date +%Y%m%d-%H%M%S).log"
 
+set +u
 eval "$(conda shell.bash hook)"
+set -u
 
 if [ "$VERBOSE" -eq 0 ]; then
     status_note "Detailed installer output: $LOG_FILE"
@@ -102,7 +102,9 @@ ensure_conda_env() {
     fi
 
     status_run "Activating environment ($ENV_NAME)"
+    set +u
     conda activate "$ENV_NAME"
+    set -u
     run_logged conda install pip git -y
     CONDA_PYTHON="$CONDA_PREFIX/bin/python"
     status_done "Using Python $CONDA_PYTHON"
@@ -225,14 +227,14 @@ install_ipsae() {
 install_tmscore() {
     ensure_packages_dir
     section "TMscore"
-    if [ ! -d TMscore ]; then
+    if [ ! -x TMscore/TMscore ] || [ ! -x TMscore/TMalign ]; then
         status_run "Building TMscore and TMalign"
         mkdir -p TMscore
         cd TMscore
-        run_logged env -u LD_LIBRARY_PATH wget https://zhanggroup.org/TM-score/TMscore.cpp
+        run_logged env -u LD_LIBRARY_PATH wget -O TMscore.cpp https://zhanggroup.org/TM-score/TMscore.cpp
         run_logged g++ -O3 -ffast-math -lm -o TMscore TMscore.cpp
         run_logged chmod +x TMscore
-        run_logged env -u LD_LIBRARY_PATH wget https://zhanggroup.org/TM-align/TMalign.cpp
+        run_logged env -u LD_LIBRARY_PATH wget -O TMalign.cpp https://zhanggroup.org/TM-align/TMalign.cpp
         run_logged g++ -O3 -ffast-math -lm -o TMalign TMalign.cpp
         run_logged chmod +x TMalign
         status_done "TMscore tools built"
@@ -244,11 +246,11 @@ install_tmscore() {
 install_dssp() {
     ensure_packages_dir
     section "DSSP"
-    if [ ! -d dssp-2.3.0 ]; then
+    if [ ! -x dssp-2.3.0/mkdssp ]; then
         status_run "Installing mkdssp helper"
         mkdir -p dssp-2.3.0
         cd dssp-2.3.0
-        run_logged env -u LD_LIBRARY_PATH wget https://github.com/martinpacesa/BindCraft/raw/refs/heads/main/functions/dssp
+        run_logged env -u LD_LIBRARY_PATH wget -O dssp https://raw.githubusercontent.com/martinpacesa/BindCraft/main/functions/dssp
         run_logged mv dssp mkdssp
         run_logged chmod +x mkdssp
         status_done "DSSP helper installed"
@@ -326,14 +328,17 @@ export CXX=\"$CONDA_PREFIX/bin/x86_64-conda-linux-gnu-g++\""
 
 ensure_conda_env
 configure_package_cache
+register_activation_script "genie3_cache.sh" "export XDG_CACHE_HOME=\"$XDG_CACHE_HOME\""
 install_genie3
 install_esmfold
-install_colabfold
 install_foldseek
 install_ipsae
 install_proteinmpnn
 install_tmscore
 install_dssp
+if [ "$SKIP_COLABFOLD" -eq 0 ]; then
+    install_colabfold
+fi
 
 section "Done"
 status_done "Setup completed"

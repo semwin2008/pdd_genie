@@ -10,11 +10,43 @@ import json
 import torch
 import logging
 import numpy as np
+from argparse import Namespace
+from collections import defaultdict
+from pathlib import Path
+from typing import Any
+from unittest.mock import patch
 
 import esm
+from omegaconf import DictConfig, ListConfig
+from omegaconf.base import ContainerMetadata, Metadata
+from omegaconf.nodes import AnyNode
 
 from genie3.evaluation.model.fold.base import FoldHandler
 from genie3.evaluation.utils.parse import parse_fasta
+
+
+def _load_esm_checkpoint(relative):
+    cache_dir = Path(torch.hub.get_dir()) / "checkpoints"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    path = cache_dir / Path(relative).name
+    if not path.is_file():
+        torch.hub.download_url_to_file(
+            f"https://dl.fbaipublicfiles.com/fair-esm/{relative}", str(path)
+        )
+    return torch.load(path, map_location="cpu", mmap=True, weights_only=True)
+
+
+def _load_esm2_for_folding():
+    """Load the official language model directly in ESMFold's half precision."""
+    name = "esm2_t36_3B_UR50D"
+    model_data = _load_esm_checkpoint(f"models/{name}.pt")
+    regression_data = _load_esm_checkpoint(f"regression/{name}-contact-regression.pt")
+    dtype = torch.get_default_dtype()
+    try:
+        torch.set_default_dtype(torch.float16)
+        return esm.pretrained.load_model_and_alphabet_core(name, model_data, regression_data)
+    finally:
+        torch.set_default_dtype(dtype)
 
 
 class ESMFoldHandler(FoldHandler):
@@ -32,7 +64,22 @@ class ESMFoldHandler(FoldHandler):
 
         self.model = None
         if self.preload:
-            self.model = esm.pretrained.esmfold_v1()
+            # Official ESM checkpoints include the model configuration alongside
+            # tensors. Limit the additional allowlist to this checkpoint load.
+            with torch.serialization.safe_globals([
+                Namespace, defaultdict, dict, Any,
+                DictConfig, ListConfig, ContainerMetadata, Metadata, AnyNode,
+            ]):
+                from esm.esmfold.v1.esmfold import ESMFold
+
+                checkpoint = _load_esm_checkpoint("models/esmfold_3B_v1.pt")
+                with patch.object(esm.pretrained, "esm2_t36_3B_UR50D", _load_esm2_for_folding):
+                    self.model = ESMFold(esmfold_config=checkpoint["cfg"]["model"])
+                missing, _ = self.model.load_state_dict(checkpoint["model"], strict=False)
+                missing = [name for name in missing if not name.startswith("esm.")]
+                if missing:
+                    raise RuntimeError(f"Missing ESMFold checkpoint parameters: {missing}")
+                del checkpoint
             self.model = self.model.eval().to(self.device)
 
     def fold(self, structures_dir):

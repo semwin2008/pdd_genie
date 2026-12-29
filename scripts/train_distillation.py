@@ -34,8 +34,20 @@ def main():
     data.update(ConfigDict(config["data"]))
     for generator in data.dataset.values():
         generator.batch_size = config["BATCH_SIZE"]
-        if not (Path(generator.datadir) / "info.csv").is_file():
-            raise FileNotFoundError(f"Missing {generator.datadir}/info.csv; download training data first")
+        datadir = Path(generator.datadir)
+        if not (datadir / "info.csv").is_file():
+            raise FileNotFoundError(f"Missing {datadir / 'info.csv'}; download the dataset manifest")
+        structure_paths = {
+            "afdb": ("pdbs", "*.pdb.gz"),
+            "pinder": ("filtered_pdbs", "*.pdb"),
+        }
+        if generator.source in structure_paths:
+            directory, pattern = structure_paths[generator.source]
+            if next((datadir / directory).glob(pattern), None) is None:
+                raise FileNotFoundError(
+                    f"Missing {datadir / directory / pattern}. Hugging Face hosts the manifest "
+                    "only. Provide the matching structures or run the smoke test in distillation.md."
+                )
     for pipeline in data.pipeline.values():
         pipeline.prot_rep_mode = genie_config.common.prot_rep_mode
     # Padded batches legitimately have gt_atom_mask=0, even with complete PDBs.
