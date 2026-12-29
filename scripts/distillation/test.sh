@@ -36,7 +36,7 @@ case "${PDD_TEST_MODE:-broad}" in
 esac
 python scripts/evaluate_distillation.py \
     --config "$config" --checkpoint "$checkpoint" \
-    --model both --NFE 4 --teacher-nfe 8 \
+    --model both --NFE 4 --teacher-nfe "${PDD_TEACHER_NFE:-4}" \
     --benchmarks unconditional motifbench rsvf binderbench \
     --samples "${PDD_TEST_SAMPLES:-1}" "${eval_options[@]}" --outdir "$outdir"
 echo "Validation complete: $outdir/comparison.csv"

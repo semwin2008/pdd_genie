@@ -74,6 +74,9 @@ BinderBench — одна модель AlphaFold с одним recycle. Это п
 все задачи с быстрым folding, `quick` оставляет по одной задаче на набор,
 `full` использует все задачи и штатные настройки folding. Переменная
 `PDD_TEST_SAMPLES` задаёт число генераций на каждую задачу (по умолчанию 1).
+Обе модели по умолчанию используют NFE=4 для сравнения при одинаковом числе
+вызовов генератора. Для отдельного сравнения с более точным teacher задайте
+`PDD_TEACHER_NFE` (например, 8 или 100).
 
 ### Источники структур и масштабирование
 
@@ -173,7 +176,7 @@ teacher, тот же набор данных и неизменённый кон�
 ## Сравнение teacher и student
 
 Скрипт проверки запускает генерацию и штатную оценку на всех четырёх наборах.
-Student делает 4 вызова backbone, teacher — 8. NFE относится к
+Student и teacher делают по 4 вызова backbone. NFE относится к
 интегрированию структуры: дополнительных вызовов Genie для декодирования
 последовательности нет, обе модели используют одинаковый ProteinMPNN при оценке.
 У teacher используется детерминированный DDIM (`eta=0`, `direction_scale=1`),
@@ -200,9 +203,9 @@ Student делает 4 вызова backbone, teacher — 8. NFE относит�
 results/pdd_validation_ГГГГММДД_ЧЧММСС/
   comparison.csv
   comparison.json
-  unconditional/teacher_nfe8/
+  unconditional/teacher_nfe4/
   unconditional/student_nfe4/
-  motifbench/teacher_nfe8/
+  motifbench/teacher_nfe4/
   motifbench/student_nfe4/
   rsvf/...
   binderbench/...
