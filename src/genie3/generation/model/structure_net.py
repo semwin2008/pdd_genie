@@ -78,16 +78,20 @@ class StructureLayer(nn.Module):
         """
         batch, si_init, si, zij, fi = inputs
 
+        si = self.forward_latent(si, zij, fi, batch["token_struct_frame_mask"])
+        fi = fi.compose(self.bb_update(si))
+        return (batch, si_init, si, zij, fi)
+
+    def forward_latent(self, si, zij, fi, mask):
+        """Latent immediately before the linear rigid-frame update."""
         # Invariant point attention
-        si = si + self.ipa(si, zij, fi, batch["token_struct_frame_mask"])
+        si = si + self.ipa(si, zij, fi, mask)
         si = self.ipa_dropout(si)
         si = self.ipa_layer_norm(si)
 
         # Frame update
         si = self.transition(si)
-        fi = fi.compose(self.bb_update(si))
-
-        return (batch, si_init, si, zij, fi)
+        return si
 
 
 class StructureNet(nn.Module):
@@ -143,6 +147,21 @@ class StructureNet(nn.Module):
 
         # Create model
         self.net = nn.Sequential(*layers)
+
+    def forward_backbone(self, batch, fi, si_init, si, zij):
+        """Run through the final transition, excluding the last rigid update.
+
+        The final translation is affine in this latent in the returned frame.
+        No parameters or checkpoint names are changed by exposing this split.
+        """
+        if self.n_structure_block < 1 or len(self.net) < 1:
+            raise ValueError("PDD needs at least one structure block and layer")
+        for block in range(self.n_structure_block):
+            for index, layer in enumerate(self.net):
+                if block == self.n_structure_block - 1 and index == len(self.net) - 1:
+                    si = layer.forward_latent(si, zij, fi, batch["token_struct_frame_mask"])
+                    return si, fi
+                _, _, si, zij, fi = layer((batch, si_init, si, zij, fi))
 
     def forward(
         self,

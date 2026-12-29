@@ -1,19 +1,39 @@
-# A regular Genie training YAML supplies both the model architecture and the
-# configured GenieDataModule (training dataset and feature pipelines).
-genie_config: configs/distillation_genie.yaml
-teacher_checkpoint: pretrained/v1/checkpoints/step=600000.ckpt
-
-# Student heads and evenly spaced DDPM schedule positions.
-N: 1000
-L_min: 4
-L_max: 4
-NFE: 10 # Default evaluation point; choose explicitly with --nfe at test time.
-
-BATCH_SIZE: 1 # GenieDataModule uses its configured generator batch size.
-LR: 0.00001
-steps: 10 # Quickstart run; increase for real training on full AFDB structures.
-device: cuda
-output_dir: runs/distillation
-save_every: 1000
-log_every: 20
-grad_clip: 1.0
+# Run all commands from the repository root. Paths are relative to that directory.
+teacher:
+  config: pretrained/v1/config.yaml
+  checkpoint: pretrained/v1/checkpoints/step=600000.ckpt
+outdir: results/pdd_training
+seed: 100
+BATCH_SIZE: 1
+LR: 0.0001
+N: 64
+L_min: 1
+L_max: 64
+NFE: 4
+# Optional nonuniform time_grid: N+1 strictly increasing values from 0 to 1.
+teacher_substeps: 4
+max_steps: 100000
+checkpoint_every_n_step: 1000
+accumulate_grad_batches: 1
+gradient_clip_val: 1.0
+data:
+  max_n_token: 2048
+  dataset:
+    afdb:
+      source: afdb
+      datadir: data/train/afdbreps_l-512_plddt-70
+      weight: 0.5
+      min_n_res: 20
+      max_n_res: 256
+      min_plddt: 70
+      assignment:
+        unconditional_task: 0.5
+        motif_task_1: 0.5
+    pinder:
+      source: pinder
+      datadir: data/train/pinder/2024-02
+      weight: 0.5
+      min_n_res: 20
+      max_n_res: 512
+      assignment:
+        target_task_4_random_50: 1.0

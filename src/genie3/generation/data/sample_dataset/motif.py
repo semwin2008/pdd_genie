@@ -74,8 +74,8 @@ class MotifSampleDataset(Dataset):
 
         # Load problems from data directory
         problems = [
-            filepath.strip().split("/")[-1].split(".")[0]
-            for filepath in glob.glob(os.path.join(datadir, "problems", "*.json"))
+            os.path.splitext(os.path.basename(filepath))[0]
+            for filepath in sorted(glob.glob(os.path.join(datadir, "problems", "*.json")))
         ]
 
         # Filter problems by selections

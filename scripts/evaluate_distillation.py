@@ -1,133 +1,191 @@
-#!/usr/bin/env python
-"""Generate benchmark samples with a distilled Genie student at a chosen NFE."""
-
+"""Compare unfused PDD students and Genie teachers with the Genie evaluators."""
 from __future__ import annotations
 
 import argparse
+import csv
+import json
+import math
+import subprocess
+import sys
 from pathlib import Path
 
-import torch
-import yaml
-from lightning import Trainer, seed_everything
 
-from genie3.generation.config.registry import build_sample_config_from_dict
-from genie3.generation.data.data_module import GenieDataModule
-from genie3.generation.distillation import ParallelHeadStudent
-from genie3.generation.runner.runner import GenieRunner
-from genie3.generation.diffusion.sampler.ddim import DDIMSampler
+BENCHMARKS = {
+    "unconditional": "examples/unconditional/experiment.yaml",
+    "motifbench": "examples/motif_scaffolding/experiment.yaml",
+    "rsvf": "examples/motif_scaffolding/experiment.yaml",
+    "binderbench": "examples/binder_design/experiment.yaml",
+}
 
 
-class VelocityEulerSampler(DDIMSampler):
-    """Fuse velocity heads, then integrate once per requested NFE interval."""
+def generate(args):
+    import torch
+    from lightning import Trainer, seed_everything
+    from ml_collections import ConfigDict
+    from genie3.config import load_experiment_config, to_generation_config
+    from genie3.generation.config.data.sample_dataset import get_sample_dataset_config
+    from genie3.generation.data.data_module import GenieDataModule
+    from genie3.generation.distillation import build_teacher, load_config, load_student, block_length
+    from genie3.generation.runner.runner import GenieRunner
+    from genie3.generation.utils.feat_utils import prepare_tensor_features
 
-    def sample(self, model, batch):
-        if self.n_timestep % self.n_sample_step:
-            raise ValueError("N must be divisible by NFE")
-        n = self.n_timestep
-        width = n // self.n_sample_step
-        x = torch.randn_like(batch["gt_atom_positions"])
-        mask = batch["gt_atom_mask"][..., None]
-        for start in range(0, n, width):
-            stop = start + width
-            ddpm_t = n - start
-            t = torch.full((x.shape[0],), ddpm_t / n, device=x.device)
-            out = model.fused_velocity(batch, x, t, start, stop)
-            x = (x + (width / n) * out["velocity"]) * mask
-        result = {"xl": x}
-        if self.predict_sequence:
-            result["ai"] = self._sample_sequence(model, batch, x)
-        return result
+    experiment = load_experiment_config(args.worker_config)
+    raw = to_generation_config(experiment)
+    if args.model == "student":
+        network, saved = load_student(args.checkpoint)
+        block_length(network.config, args.NFE)
+        representation = saved["prot_rep_mode"]
+        nfe = args.NFE
+    else:
+        network, model_config = build_teacher(load_config(args.config))
+        representation = model_config.common.prot_rep_mode
+        nfe = args.teacher_nfe
+    dataset = get_sample_dataset_config(raw["dataset"]["source"])
+    dataset.update(raw["dataset"])
+    dataset.prot_rep_mode = representation
+    dataset.outdir = raw["io"]["outdir"]
+    config = ConfigDict({"dataset": dataset, "io": raw["io"], "compile": False, "inference": {}})
+
+    class ComparisonRunner(GenieRunner):
+        def __init__(self):
+            super().__init__(config)
+            self.model = network
+            self.sampler = None
+
+        def setup(self, stage):
+            self.model.eval()
+
+        def on_test_start(self):
+            pass
+
+        def test_step(self, batch, batch_idx):
+            features = prepare_tensor_features(batch[0], reduce_dim=0)
+            output = self.model.sample(features, nfe)
+            if not torch.isfinite(output["xl"]).all():
+                raise FloatingPointError("Non-finite generated coordinates")
+            if self.device.type == "cuda":
+                torch.cuda.synchronize(self.device)
+            return output
+
+    runner = ComparisonRunner()
+    # Reset after loading/initialization, so both models see identical random data and noise.
+    seed_everything(args.seed, workers=True)
+    Trainer(
+        accelerator=args.accelerator, devices=1, deterministic=True,
+        logger=False, enable_checkpointing=False,
+    ).test(runner, datamodule=GenieDataModule(dataset))
 
 
-class DistilledRunner(GenieRunner):
-    def setup(self, stage: str):
-        if stage == "test":
-            self.nfe = int(self.config.distillation_nfe)
-            self.config.inference.sampler.sampler.n_sample_step = self.nfe
-        super().setup(stage)
-        if stage == "test":
-            cfg = self.config.inference.sampler.sampler
-            self.sampler = VelocityEulerSampler(
-                n_sample_step=self.nfe,
-                direction_scale=1.0,
-                noise_scale=0.0,
-                eta=0.0,
-                verbose=cfg.verbose,
-                predict_sequence=cfg.predict_sequence,
-                predict_sidechain=cfg.predict_sidechain,
-                sequence_decoding_order=getattr(cfg, "sequence_decoding_order", "all"),
-            )
-            self.sampler.set_n_timestep(self.diffusion.n_timestep)
-            self.sampler.set_betas(self.diffusion.betas)
-
-    def _load_checkpoint(self, filepath: str):
-        checkpoint = torch.load(filepath, map_location="cpu", weights_only=False)
-        n_heads = int(checkpoint["N"])
-        if n_heads != self.diffusion.n_timestep:
-            raise ValueError(
-                f"Student has N={n_heads} heads but Genie config uses "
-                f"n_timestep={self.diffusion.n_timestep}"
-            )
-        student = ParallelHeadStudent(
-            self.model, n_heads, int(checkpoint["latent_dim"])
-        )
-        student.load_state_dict(checkpoint["student_state_dict"], strict=True)
-        self.model = student
+def summarize(root, model, benchmark, nfe):
+    """Keep per-problem metrics separate; count denominators from generated PDBs."""
+    rows = []
+    problems = [root] if (root / "pdbs").exists() else sorted(p for p in root.iterdir() if (p / "pdbs").is_dir())
+    for problem in problems:
+        result = problem / "results"
+        row = {"benchmark": benchmark, "model": model, "NFE": nfe,
+               "problem": problem.name, "generated": len(list((problem / "pdbs").glob("*.pdb"))),
+               "results": str(result)}
+        info = result / "info.csv"
+        if info.exists():
+            import pandas as pd
+            frame = pd.read_csv(info)
+            row["evaluated"] = len(frame)
+            for metric in ("scrmsd", "avg_plddt", "motif_ca_rmsd", "motif_aa_rmsd",
+                           "complex_scrmsd", "binder_ptm", "min_interaction_pae", "min_interface_pae"):
+                if metric in frame:
+                    mean = float(pd.to_numeric(frame[metric], errors="coerce").mean())
+                    row[f"mean_{metric}"] = mean if math.isfinite(mean) else None
+        for success in sorted(result.glob("successful*generation_info.csv")):
+            with success.open() as stream:
+                row[success.stem + "_count"] = sum(1 for _ in csv.DictReader(stream))
+        binder = result / "v0_success" / "success_info.csv"
+        if binder.exists():
+            with binder.open() as stream:
+                row["v0_success_count"] = sum(1 for _ in csv.DictReader(stream))
+        rows.append(row)
+    return rows
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--config", required=True, help="Genie experiment YAML for one benchmark")
-    parser.add_argument("--checkpoint", required=True, help="Saved student.pt")
-    parser.add_argument("--nfe", required=True, type=int, help="Number of integration steps")
-    parser.add_argument("--devices", type=int, default=1)
+    parser.add_argument("--config", default="distillation.yaml")
+    parser.add_argument("--checkpoint", default="results/pdd_training/student.ckpt")
+    parser.add_argument("--model", choices=("both", "teacher", "student"), default="both")
+    parser.add_argument("--NFE", "--nfe", type=int, required=True,
+                        help="Student backbone evaluations; must divide its N")
+    parser.add_argument("--teacher-nfe", type=int, default=100)
+    parser.add_argument("--benchmarks", nargs="+", choices=tuple(BENCHMARKS), default=list(BENCHMARKS))
+    parser.add_argument("--samples", type=int, default=5, help="Per length or per problem")
     parser.add_argument("--seed", type=int, default=100)
+    parser.add_argument("--outdir", default="results/pdd_comparison")
+    parser.add_argument("--generate-only", action="store_true")
+    parser.add_argument("--accelerator", choices=("gpu", "cpu"), default="gpu")
+    parser.add_argument("--worker-config", help=argparse.SUPPRESS)
     args = parser.parse_args()
-    config_path = Path(args.config).resolve()
-    with config_path.open(encoding="utf-8") as handle:
-        raw = yaml.safe_load(handle)
-    checkpoint = torch.load(args.checkpoint, map_location="cpu", weights_only=False)
-    n = int(checkpoint["N"])
-    if not 1 <= args.nfe <= n or n % args.nfe:
-        raise ValueError(f"NFE must be in [1, {n}] and divide N exactly")
-    if "experiment" in raw:
-        from genie3.config import load_experiment_config, to_generation_config
+    if min(args.NFE, args.teacher_nfe, args.samples) < 1:
+        parser.error("NFE, teacher-nfe and samples must be positive")
+    if args.worker_config:
+        generate(args)
+        return
 
-        run_config = load_experiment_config(str(config_path))
-        generation = to_generation_config(run_config)
-        generation["base"]["checkpoint"] = str(Path(args.checkpoint).resolve())
-        generation["inference"]["sampler"]["sampler"]["n_sample_step"] = args.nfe
-        # Keep each NFE run's PDBs and benchmark metrics in a separate directory.
-        generation["io"]["outdir"] = str(
-            Path(generation["io"]["outdir"]).with_name(
-                Path(generation["io"]["outdir"]).name + f"-student-nfe{args.nfe}"
-            )
-        )
-        config = build_sample_config_from_dict(generation)
-    else:
-        raw["base"]["checkpoint"] = str(Path(args.checkpoint).resolve())
-        raw["inference"]["sampler"]["sampler"]["n_sample_step"] = args.nfe
-        config = build_sample_config_from_dict(raw)
-    if config.inference.sampler.name != "ddim":
-        raise ValueError("Parallel-head velocity evaluation requires the DDIM schedule")
-    config.distillation_nfe = args.nfe
-    seed_everything(args.seed, workers=True)
-    trainer = Trainer(
-        accelerator="gpu" if torch.cuda.is_available() else "cpu",
-        devices=args.devices if torch.cuda.is_available() else 1,
-        deterministic=True,
-        enable_progress_bar=True,
-        inference_mode=False,
-    )
-    trainer.test(DistilledRunner(config), GenieDataModule(config.dataset))
-    if "experiment" in raw:
-        from genie3.evaluation.workflow import run_evaluation
-
-        run_evaluation(
-            config_path=str(config_path),
-            input_dir=config.io.outdir,
-            num_devices=args.devices,
-        )
+    import yaml
+    from genie3.generation.distillation import load_config, block_length
+    config = load_config(args.config)
+    if args.model in ("both", "student"):
+        # Validate against saved configuration, not a potentially edited YAML.
+        import torch
+        saved = torch.load(args.checkpoint, map_location="cpu", weights_only=False)
+        if saved.get("pdd_format") != 1:
+            raise ValueError("Expected an unfused PDD checkpoint")
+        block_length(saved["pdd_config"], args.NFE)
+        del saved
+    models = ("teacher", "student") if args.model == "both" else (args.model,)
+    rows = []
+    for benchmark in args.benchmarks:
+        for model in models:
+            nfe = args.NFE if model == "student" else args.teacher_nfe
+            root = Path(args.outdir) / benchmark / f"{model}_nfe{nfe}"
+            if root.exists() and any(root.iterdir()):
+                raise FileExistsError(f"Output already exists: {root}; choose a fresh --outdir")
+            root.mkdir(parents=True, exist_ok=True)
+            with open(BENCHMARKS[benchmark], encoding="utf-8") as stream:
+                experiment = yaml.safe_load(stream)
+            experiment["paths"]["rootdir"] = str(root)
+            experiment["experiment"]["seed"] = args.seed
+            generation = experiment["generation"]
+            generation["base"] = config["teacher"]
+            generation["dataset"]["n_sample"] = args.samples
+            generation["dataset"]["batch_size"] = 1
+            # Use all problems, rather than the single-problem quickstart selection.
+            generation["dataset"].pop("selections", None)
+            if benchmark == "rsvf":
+                experiment["paths"]["dataset"] = "data/design/motif_scaffolding/rsvf"
+            if benchmark == "unconditional":
+                generation["dataset"].update(min_length=100, max_length=300, length_step=100)
+            config_path = root / "experiment.yaml"
+            config_path.write_text(yaml.safe_dump(experiment, sort_keys=False), encoding="utf-8")
+            command = [sys.executable, str(Path(__file__).resolve()), "--config", args.config,
+                       "--checkpoint", args.checkpoint, "--model", model, "--NFE", str(args.NFE),
+                       "--teacher-nfe", str(args.teacher_nfe), "--seed", str(args.seed),
+                       "--accelerator", args.accelerator, "--worker-config", str(config_path)]
+            subprocess.run(command, check=True)
+            if not args.generate_only:
+                # Each stage has its own process, releasing CUDA before folding.
+                base = [sys.executable, "-m", "genie3.cli", "evaluate", "-c", str(config_path)]
+                subprocess.run(base, check=True)
+                subprocess.run(base + ["--reduce"], check=True)
+            stats = {"model": model, "NFE": nfe, "seed": args.seed, "benchmark": benchmark,
+                     "checkpoint": args.checkpoint if model == "student" else config["teacher"]["checkpoint"],
+                     "solver": "pdd_fused_euler" if model == "student" else "deterministic_ddim"}
+            (root / "comparison.json").write_text(json.dumps(stats, indent=2), encoding="utf-8")
+            rows.extend(summarize(root, model, benchmark, nfe))
+    destination = Path(args.outdir)
+    (destination / "comparison.json").write_text(json.dumps(rows, indent=2), encoding="utf-8")
+    columns = sorted(set().union(*(row.keys() for row in rows)))
+    with (destination / "comparison.csv").open("w", newline="", encoding="utf-8") as stream:
+        writer = csv.DictWriter(stream, fieldnames=columns)
+        writer.writeheader()
+        writer.writerows(rows)
 
 
 if __name__ == "__main__":

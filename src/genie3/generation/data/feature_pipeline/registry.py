@@ -45,8 +45,6 @@ def get_feature_pipeline(config: ConfigDict) -> FeaturePipeline:
             UnconditionalFeaturePipeline,
         )
 
-        # The unconditional pipeline has no configurable constructor; its
-        # feature representation is selected later by the model/data utilities.
         return UnconditionalFeaturePipeline()
     elif config.source == "sidechain":
         from genie3.generation.data.feature_pipeline.sidechain import SidechainFeaturePipeline

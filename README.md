@@ -687,6 +687,9 @@ An example problem definition JSON:
 
 ## Training
 
+For Parallel Decoding Distillation, unfused student checkpoints, and teacher/student
+benchmark comparisons with configurable NFE, see [distillation.md](distillation.md).
+
 Model training uses the `genie3 train` command with a training configuration
 file:
 

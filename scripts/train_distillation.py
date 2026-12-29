@@ -1,133 +1,118 @@
-#!/usr/bin/env python
-"""Train parallel-head Genie distillation from a Genie training configuration."""
-
+"""Train an unfused PDD student on the original Genie data pipelines."""
 from __future__ import annotations
 
 import argparse
-import copy
 from pathlib import Path
-
-import torch
-import yaml
-from torch.optim import AdamW
-
-from genie3.generation.config.registry import get_config
-from genie3.generation.data.data_module import GenieDataModule
-from genie3.generation.distillation import (
-    ParallelHeadStudent,
-    extract_genie_model_state,
-    teacher_velocity,
-)
-from genie3.generation.model.registry import get_model
-from genie3.generation.diffusion.schedule import get_betas
-from genie3.generation.utils.feat_utils import prepare_tensor_features
-
-
-def load_yaml(path):
-    with Path(path).open(encoding="utf-8") as handle:
-        return yaml.safe_load(handle)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", default="distillation.yaml")
+    parser.add_argument("--resume", help="Lightning PDD checkpoint, including optimizer/data state")
+    parser.add_argument("--accelerator", choices=("gpu", "cpu"), default="gpu")
     args = parser.parse_args()
-    cfg = load_yaml(args.config)
-    n = int(cfg["N"])
-    l_min, l_max = int(cfg["L_min"]), int(cfg["L_max"])
-    if n <= 0 or l_min < 1 or l_max < 1 or n % l_min or not 1 <= l_min <= l_max <= n:
-        raise ValueError("Require N > 0, N divisible by L_min, and 1 <= L_min <= L_max <= N")
-    device = torch.device(cfg.get("device", "cuda" if torch.cuda.is_available() else "cpu"))
-    genie = get_config(cfg["genie_config"])
-    if n != int(genie.diffusion.diffusion.n_timestep):
-        raise ValueError(
-            f"N={n} must equal Genie diffusion n_timestep="
-            f"{genie.diffusion.diffusion.n_timestep}"
-        )
-    for generator in genie.data.dataset.values():
-        generator.batch_size = int(cfg["BATCH_SIZE"])
-    teacher = get_model(genie.model).to(device)
-    checkpoint = torch.load(cfg["teacher_checkpoint"], map_location="cpu", weights_only=False)
-    teacher.load_state_dict(extract_genie_model_state(checkpoint), strict=True)
-    teacher.eval().requires_grad_(False)
-    latent_dim = int(genie.model.model.single_feature_net.c_s)
-    student = ParallelHeadStudent(copy.deepcopy(teacher), n, latent_dim).to(device)
 
-    dm = GenieDataModule(genie.data)
-    dm.setup("fit")
-    batches = dm.train_dataloader()
-    alpha_bar = torch.cumprod(
-        1.0 - get_betas(n, genie.diffusion.diffusion.schedule), dim=0
-    ).to(device)
-    optimizer = AdamW(student.parameters(), lr=float(cfg["LR"]))
-    output = Path(cfg.get("output_dir", "runs/distillation"))
-    output.mkdir(parents=True, exist_ok=True)
-    steps = int(cfg.get("steps", 10000))
-    student.train()
+    import copy
+    import random
+    import numpy as np
+    import torch
+    from lightning import LightningModule, Trainer, seed_everything
+    from lightning.pytorch.callbacks import ModelCheckpoint
+    from lightning.pytorch.loggers import CSVLogger
+    from ml_collections import ConfigDict
+    from genie3.generation.config.data.registry import get_data_config
+    from genie3.generation.data.data_module import GenieDataModule
+    from genie3.generation.distillation import (
+        build_student, build_teacher, load_config, parallel_decoding_loss,
+    )
+    from genie3.generation.utils.feat_utils import prepare_tensor_features
 
-    batch_iterator = iter(batches)
-    for step in range(1, steps + 1):
-        raw = next(batch_iterator)
-        batch = prepare_tensor_features(raw[1], device=device, reduce_dim=0)
-        mask = batch["gt_atom_mask"]
-        clean = batch["gt_atom_positions"]
-        bsz = clean.shape[0]
+    config = load_config(args.config)
+    seed_everything(config["seed"], workers=True)
+    teacher, genie_config = build_teacher(config)
+    data = get_data_config(ConfigDict(config["data"]))
+    data.update(ConfigDict(config["data"]))
+    for generator in data.dataset.values():
+        generator.batch_size = config["BATCH_SIZE"]
+        if not (Path(generator.datadir) / "info.csv").is_file():
+            raise FileNotFoundError(f"Missing {generator.datadir}/info.csv; download training data first")
+    for pipeline in data.pipeline.values():
+        pipeline.prot_rep_mode = genie_config.common.prot_rep_mode
+    # Padded batches legitimately have gt_atom_mask=0, even with complete PDBs.
+    data.drop_if_missing_atom = False
 
-        # Flow index 0 is the noisiest state (DDPM N); flow index N is clean.
-        n_idx = torch.randint(0, n // l_min, (bsz,), device=device) * l_min
-        t_n = n - n_idx
-        noise = torch.randn_like(clean) * mask[..., None]
-        x_n = (alpha_bar[t_n, None, None].sqrt() * clean
-               + (1 - alpha_bar[t_n, None, None]).sqrt() * noise) * mask[..., None]
-        k_idx = torch.stack([
-            torch.randint(int(i), min(n - 1, int(i) + l_max - 1) + 1, (), device=device)
-            for i in n_idx
-        ])
+    class DistillationRunner(LightningModule):
+        def __init__(self):
+            super().__init__()
+            self.student = build_student(teacher, config)
+            # Keep frozen teacher out of student/optimizer checkpoints.
+            self._teacher_holder = [teacher]
+            self._resume_rng = None
 
-        # Euler-integrate student velocity heads to k without gradient.
-        with torch.no_grad():
-            x_k_rows = []
-            for idx in range(bsz):
-                one = {key: (value[idx:idx + 1] if isinstance(value, torch.Tensor)
-                             and value.ndim > 0 and value.shape[0] == bsz else value)
-                       for key, value in batch.items()}
-                x = x_n[idx:idx + 1]
-                n_i, k_i = int(n_idx[idx]), int(k_idx[idx])
-                for flow_step in range(n_i, k_i):
-                    ddpm_t = n - flow_step
-                    time = torch.full((1,), ddpm_t / n, device=device)
-                    velocity = student.velocity_at(one, x, time, flow_step)
-                    x = (x + velocity / n) * one["gt_atom_mask"][..., None]
-                x_k_rows.append(x)
-            x_k = torch.cat(x_k_rows, dim=0)
-        ddpm_k = n - k_idx
-        time_k = ddpm_k.float() / n
-        pred_student = student(batch=batch, xl=x_k, t=time_k)["velocity_heads"]
-        with torch.no_grad():
-            target = teacher_velocity(teacher, batch, x_k, ddpm_k, alpha_bar, n)
-        selected = pred_student[k_idx, torch.arange(bsz, device=device)]
-        loss = (((selected - target) ** 2) * mask[..., None]).sum()
-        loss = loss / (mask.sum().clamp_min(1) * clean.shape[-1])
-        optimizer.zero_grad(set_to_none=True)
-        loss.backward()
-        torch.nn.utils.clip_grad_norm_(student.parameters(), float(cfg.get("grad_clip", 1.0)))
-        optimizer.step()
+        def on_fit_start(self):
+            teacher.to(self.device).eval()
+            if self._resume_rng is not None:
+                state = self._resume_rng
+                torch.set_rng_state(state["torch"].cpu())
+                np.random.set_state(state["numpy"])
+                random.setstate(state["python"])
+                if self.device.type == "cuda" and state["cuda"] is not None:
+                    torch.cuda.set_rng_state_all([rng.cpu() for rng in state["cuda"]])
 
-        if step % int(cfg.get("log_every", 20)) == 0 or step == 1:
-            print(f"step={step}/{steps} loss={loss.item():.6f}", flush=True)
-        if step % int(cfg.get("save_every", 1000)) == 0:
-            torch.save({"student_state_dict": student.state_dict(), "N": n,
-                        "latent_dim": latent_dim,
-                        "genie_config": str(Path(cfg["genie_config"]).resolve()),
-                        "teacher_checkpoint": str(Path(cfg["teacher_checkpoint"]).resolve()),
-                        "step": step}, output / f"student-step-{step}.pt")
+        def training_step(self, batch, batch_idx):
+            # Distillation uses deterministic teacher/student fields; gradients
+            # remain enabled for the student's backbone despite eval-mode dropout.
+            self.student.eval()
+            features = prepare_tensor_features(batch[1], reduce_dim=0)
+            loss = parallel_decoding_loss(self.student, teacher, features)
+            if not torch.isfinite(loss):
+                raise FloatingPointError("Non-finite PDD loss")
+            self.log("train/pdd_loss", loss, on_step=True, batch_size=config["BATCH_SIZE"], prog_bar=True)
+            return loss
 
-    torch.save({"student_state_dict": student.state_dict(), "N": n,
-                "latent_dim": latent_dim,
-                "genie_config": str(Path(cfg["genie_config"]).resolve()),
-                "teacher_checkpoint": str(Path(cfg["teacher_checkpoint"]).resolve()),
-                "step": min(steps, step)}, output / "student.pt")
-    print(f"Saved {output / 'student.pt'}", flush=True)
+        def configure_optimizers(self):
+            return torch.optim.Adam(
+                (p for p in self.student.parameters() if p.requires_grad), lr=config["LR"]
+            )
+
+        def on_save_checkpoint(self, checkpoint):
+            checkpoint.update({
+                "pdd_format": 1,
+                "pdd_config": copy.deepcopy(config),
+                "model_config": genie_config.model.to_dict(),
+                "prot_rep_mode": genie_config.common.prot_rep_mode,
+                "n_timestep": genie_config.diffusion.diffusion.n_timestep,
+                "pdd_rng": {
+                    "torch": torch.get_rng_state(), "numpy": np.random.get_state(),
+                    "python": random.getstate(),
+                    "cuda": torch.cuda.get_rng_state_all() if torch.cuda.is_available() else None,
+                },
+            })
+
+        def on_load_checkpoint(self, checkpoint):
+            if checkpoint.get("pdd_format") != 1 or checkpoint["pdd_config"] != config:
+                raise ValueError("Resume requires an unfused PDD checkpoint with the same configuration")
+            self._resume_rng = checkpoint.get("pdd_rng")
+
+    outdir = Path(config["outdir"])
+    outdir.mkdir(parents=True, exist_ok=True)
+    runner = DistillationRunner()
+    trainer = Trainer(
+        accelerator=args.accelerator, devices=1, max_steps=config["max_steps"],
+        deterministic=True, num_sanity_val_steps=0,
+        accumulate_grad_batches=config.get("accumulate_grad_batches", 1),
+        gradient_clip_val=config.get("gradient_clip_val", 1.0),
+        log_every_n_steps=1,
+        logger=CSVLogger(str(outdir), name="logs"),
+        callbacks=[ModelCheckpoint(
+            dirpath=str(outdir / "checkpoints"), filename="step={step}",
+            auto_insert_metric_name=False, save_top_k=-1, save_last=True,
+            every_n_train_steps=config["checkpoint_every_n_step"],
+        )],
+    )
+    trainer.fit(runner, GenieDataModule(data), ckpt_path=args.resume, weights_only=False)
+    # Always retain all N heads. Fusion happens only in sample(..., NFE).
+    trainer.save_checkpoint(str(outdir / "student.ckpt"))
 
 
 if __name__ == "__main__":

@@ -71,20 +71,20 @@ class TargetSampleDataset(Dataset):
         # Load problems from data directory
         if tags is None:
             problems = [
-                filepath.strip().split("/")[-1].split(".")[0]
-                for filepath in glob.glob(os.path.join(datadir, "problems", "*.json"))
+                os.path.splitext(os.path.basename(filepath))[0]
+                for filepath in sorted(glob.glob(os.path.join(datadir, "problems", "*.json")))
             ]
         else:
             problems = []
             tags = set(tags.strip().split(","))
-            for filepath in glob.glob(os.path.join(datadir, "problems", "*.json")):
+            for filepath in sorted(glob.glob(os.path.join(datadir, "problems", "*.json"))):
                 with open(filepath) as file:
                     info = json.load(file)
                 if "tag" in info:
                     for tag in info["tag"]:
                         if tag in tags:
                             problems.append(
-                                filepath.strip().split("/")[-1].split(".")[0]
+                                os.path.splitext(os.path.basename(filepath))[0]
                             )
                             break
 

@@ -564,8 +564,8 @@ class GenieRunner(LightningModule):
                 ):
 
                     # Parse configuration files
-                    basedir = config_dir.rsplit("/", 1)[0]
-                    problem = basedir.rsplit("/", 1)[-1]
+                    basedir = os.path.dirname(config_dir)
+                    problem = os.path.basename(basedir)
                     rows_by_name = {}
 
                     # Merge with existing TSV so multi-job runs don't lose earlier samples
@@ -579,7 +579,7 @@ class GenieRunner(LightningModule):
                                     rows_by_name[parts[1]] = parts
 
                     for filepath in glob.glob(os.path.join(config_dir, "*.txt")):
-                        name = filepath.split("/")[-1].split(".")[0]
+                        name = os.path.splitext(os.path.basename(filepath))[0]
                         with open(filepath) as file:
                             config = file.readlines()[0].strip()
                             rows_by_name[name] = [problem, name, config]

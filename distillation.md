@@ -1,149 +1,273 @@
-# Дистилляция Genie с параллельными головами
+# Дистилляция Genie с Parallel Decoding Distillation
 
-В репозитории Genie backbone — DDPM-денойзер, предсказывающий структуру. Student
-сохраняет его, берёт внутреннее представление transformer и добавляет `N`
-линейных голов `c_s → 3`. Выход каждой головы трактуется как локальная скорость;
-noisy-frame Genie переводит её в глобальные координаты. У teacher нет velocity
-head, поэтому целевая скорость вычисляется как смещение между соседними
-состояниями штатного детерминированного DDIM, делённое на `Δt`. Student учится
-предсказывать эту скорость. На генерации соседние головы усредняются, затем
-выполняется Euler-переход `X ← X + Δt · v`. Student сохраняется до fuse;
-объединение выполняется только в памяти во время оценки.
+Реализация основана на коде Genie из коммита `87124c12c0a341810ccc01aeb5c391c32164863a`
+и `prompt.md` этой версии. Команды ниже выполняются **из корня репозитория**.
+Обучение и оценка рассчитаны на Linux с NVIDIA GPU; на Windows используйте WSL2
+с поддержкой CUDA. `--accelerator cpu` предназначен для небольших проверок.
 
-## 1. Окружение и исходные данные
+## Что делает Genie
 
-Команды ниже выполняйте из корня клонированного репозитория на Ubuntu 22.04 с
-NVIDIA-драйвером. Они устанавливают Conda, Python, PyTorch и Genie, скачивают
-teacher и создают стартовый тренировочный набор из PDB, уже включённых в репозиторий:
+Genie генерирует координаты белка из гауссовского шума. Один токен представляет
+Cα или атом условного фрагмента. Single/pair embeddings кодируют остатки,
+геометрию и условия; transformer и блоки IPA обрабатывают их; StructureNet
+обновляет локальные системы координат. Последняя линейная проекция предсказывает
+поворот и перенос в локальной системе. Выход `model['xl']` — обновлённые
+координаты, а предсказание шума в реализации DDPM равно `x - model['xl']`.
 
-```bash
-curl -fL -o /tmp/Miniforge3-Linux-x86_64.sh https://github.com/conda-forge/miniforge/releases/latest/download/Miniforge3-Linux-x86_64.sh
-bash /tmp/Miniforge3-Linux-x86_64.sh -b -p "$HOME/miniforge3"
-source "$HOME/miniforge3/etc/profile.d/conda.sh"
-conda create -n genie3 python=3.10 pip -y
-conda activate genie3
-python -m pip install --upgrade pip setuptools wheel
-python -m pip install torch==2.7.1 --index-url https://download.pytorch.org/whl/cu128
-python -m pip install -e .
-```
+Исходное обучение (`GenieRunner.training_step`) использует MSE шума, FAPE и,
+для соответствующих задач, дополнительный лосс последовательности. AFDB даёт
+мономеры и мотивы, Pinder — комплексы для обучения с условием на target.
+Дистилляция использует эти же загрузчики, признаки и маски, но оптимизирует
+указанный в задании `L_PD`. Замороженный teacher задаёт целевые скорости.
 
-Скачайте pretrained teacher, подготовьте быстрый тренировочный набор и проверьте
-GPU:
+Для проверки структуры Genie сначала подбирает последовательности ProteinMPNN,
+затем предсказывает их структуры ESMFold или комплексы ColabFold, после чего
+считает штатные метрики и кластеры FoldSeek. Поэтому NFE в командах ниже считает
+**только вызовы backbone генератора**. Вычисления ProteinMPNN и folding оцениваются
+отдельно и могут занимать основную часть времени полного бенчмарка.
 
-```bash
-python -m pip install --upgrade huggingface_hub
-sed -i 's/\r$//' scripts/setup/download.sh
-bash scripts/setup/download.sh --weights
-python scripts/setup/prepare_quickstart_data.py --limit 16
-python -c "import torch, genie3; print('torch', torch.__version__); print('cuda available:', torch.cuda.is_available()); print('gpu:', torch.cuda.get_device_name(0) if torch.cuda.is_available() else 'none')"
-```
+## Окружение и данные
 
-Убедитесь, что teacher и данные на месте:
+Установите Miniconda, Git и драйвер NVIDIA, затем:
 
 ```bash
-test -f pretrained/v1/checkpoints/step=600000.ckpt && echo "teacher found"
-test -f data/train/quickstart/info.csv && echo "training data found"
-```
-
-`cuda available` должен быть `True`. Файл [configs/distillation_genie.yaml](configs/distillation_genie.yaml)
-уже настроен на `data/train/quickstart`, а [distillation.yaml](distillation.yaml)
-ссылается на teacher. Команда `--limit 16` использует 16 PDB-файлов из уже
-включённых в репозиторий бенчмарков; `steps: 10` и `L_max: 4` в конфиге нужны
-для короткого запуска. Это проверяет полный путь и создаёт student checkpoint,
-но не является полноценным обучением для научного сравнения.
-
-Для большого запуска укажите в `configs/distillation_genie.yaml` каталог с
-полным AFDB набором в формате Genie: `info.csv` и соответствующие ему
-`pdbs/<name>.pdb.gz`; затем увеличьте `steps` и `L_max` в `distillation.yaml`.
-`scripts/setup/download.sh --data` скачивает манифесты `info.csv`, но не сами
-1.18 млн PDB-файлов, поэтому одного этого скачивания для полного AFDB обучения
-недостаточно.
-
-Для бенчмарков установите дополнительные fold-модели и системные инструменты
-Genie тем же Conda-окружением. Установщик ниже делает полную установку ESMFold,
-ColabFold и других утилит; перед запуском уберите CRLF у shell-скрипта:
-
-```bash
-sed -i 's/\r$//' scripts/setup/setup.sh
+git clone https://github.com/semwin2008/pdd_genie.git
+cd pdd_genie
 bash scripts/setup/setup.sh
 conda activate genie3
+bash scripts/setup/download.sh --weights
+bash scripts/setup/download.sh --data
 ```
 
-## 2. Настройка и запуск обучения
+Используйте checkout с файлами реализации из этой задачи. `setup.sh` создаёт
+окружение `genie3`, устанавливает пакет в editable-режиме и внешние инструменты
+оценки. Подробный лог установщика находится в `logs/setup/`. Для подробного
+вывода есть `bash scripts/setup/setup.sh --verbose`.
 
-Отредактируйте [distillation.yaml](distillation.yaml):
+Перед обучением должны существовать:
 
-- `genie_config` — путь к тренировочной конфигурации Genie.
-- `teacher_checkpoint` — Lightning-чекпойнт teacher Genie.
-- `N` — число голов; оно должно совпадать с `diffusion.diffusion.n_timestep`
-  teacher.
-- `L_min` и `L_max` — минимальная и максимальная длины сегмента траектории.
-  Требуется `N % L_min == 0` и `1 <= L_min <= L_max <= N`.
-- `BATCH_SIZE` — размер обучающего батча на один генератор данных.
-- `LR`, `steps`, `device`, `output_dir`, `save_every` и `log_every` управляют
-  оптимизацией, устройством и сохранением результатов.
+```text
+pretrained/v1/config.yaml
+pretrained/v1/checkpoints/step=600000.ckpt
+data/train/afdbreps_l-512_plddt-70/info.csv
+data/train/afdbreps_l-512_plddt-70/pdbs/*.pdb.gz
+data/train/pinder/2024-02/info.csv
+data/train/pinder/2024-02/filtered_pdbs/*.pdb
+```
 
-Запустите из корня репозитория:
+Архивы весов и данных скачиваются из `yeqinglin/genie3` на Hugging Face.
+`info.csv` должен сопровождаться структурами, одних манифестов недостаточно.
+Проверьте доступность GPU:
+
+```bash
+python -c "import torch; print(torch.__version__, torch.cuda.is_available())"
+```
+
+Наборы задач уже находятся в репозитории:
+
+| Набор | Условия | Проверка |
+|---|---|---|
+| unconditional | Только длина: 100, 200, 300 остатков | ProteinMPNN + ESMFold |
+| motifbench | 30 задач с фиксированными мотивами | ProteinMPNN + ESMFold |
+| rsvf | 15 задач с комбинациями мотивов RSVF | ProteinMPNN + ESMFold |
+| binderbench | 10 задач с target и hotspot | ProteinMPNN + ColabFold |
+
+Скрипт использует все задачи набора. Параметр `--samples` задаёт количество
+образцов на каждую длину или задачу, а не на весь набор. Набор с пятью образцами
+на задачу подходит для проверки запуска; для сравнения качества увеличьте
+число образцов и повторите сравнение с несколькими seed.
+
+## Конфигурация и обучение
+
+Основной файл — `distillation.yaml`:
+
+| Поле | Назначение |
+|---|---|
+| `teacher.config`, `teacher.checkpoint` | Конфигурация и веса исходного Genie |
+| `BATCH_SIZE` | Число структур в одном пакете каждого генератора данных |
+| `LR` | Скорость обучения Adam |
+| `N` | Число интервалов сетки и линейных голов студента |
+| `L_min` | Шаг выбора начального индекса: `n=L_min*randint(0,N/L_min)` |
+| `L_max` | Максимальная длина окна голов от `n`; у конца сетки окно обрезается |
+| `NFE` | Значение по умолчанию и проверка конфигурации; CLI оценки задаёт своё |
+| `teacher_substeps` | Число шагов teacher внутри одного целевого интервала |
+| `time_grid` | Необязательная сетка из N+1 строго возрастающих чисел от 0 до 1 |
+| `max_steps`, `checkpoint_every_n_step` | Число обновлений и частота сохранения |
+| `accumulate_grad_batches` | Накопление градиентов; эффективный batch умножается на это число |
+| `data` | Источники, веса смеси, длины и распределения условных задач Genie |
+
+По умолчанию половина пакетов берётся из AFDB (unconditional и motif), половина
+из Pinder (target). Это стартовая конфигурация дистилляции, её качество нужно
+измерить. Уменьшайте длины, batch или `max_n_token` при нехватке GPU-памяти.
+Маски паддинга поддерживаются, поэтому BATCH_SIZE может быть больше единицы.
 
 ```bash
 python scripts/train_distillation.py --config distillation.yaml
 ```
 
-В каждом шаге обучения выбирается момент шума из равномерной сетки, student
-Euler-интегрирует участок траектории без градиента, затем скорости teacher и
-соответствующей головы student сравниваются на достигнутом состоянии. Градиенты
-обновляют student; teacher остаётся замороженным. Промежуточные
-чекпойнты и финальный `student.pt` записываются в `output_dir`. В `student.pt`
-сохраняются все головы до слияния, значение `N` и метаданные teacher.
+Обучение использует один GPU. `results/pdd_training/logs/` содержит CSV с лоссом.
+Периодические Lightning checkpoints находятся в `results/pdd_training/checkpoints/`.
+После завершения сохраняется **несжатый** `results/pdd_training/student.ckpt`.
+Он содержит все N голов, backbone, архитектуру Genie, временную сетку и
+конфигурацию PDD; также сохраняются optimizer, шаг, состояние загрузчика и RNG.
+Веса teacher в student checkpoint не дублируются. Fusion при сохранении не происходит.
 
-## 3. Генерация и сравнение на бенчмарках
-
-Используйте штатный YAML эксперимента Genie, содержащий секции `experiment`,
-`paths`, `generation` и `evaluation`. Такие конфигурации уже есть в
-`examples/unconditional/experiment.yaml`,
-`examples/motif_scaffolding/experiment.yaml` и
-`examples/binder_design/experiment.yaml`. Убедитесь, что пути к датасету,
-папке с проблемами и внешним fold-моделям настроены для вашей машины. Передайте
-каждый YAML отдельно; генерация и Genie evaluation выполняются для этой
-конфигурации автоматически. В `generation.base.config` должна быть указана та
-же конфигурация архитектуры Genie, что использовалась при обучении student.
-
-Пример для unconditional benchmark:
+Продолжить прерванный запуск с тем же `distillation.yaml`:
 
 ```bash
-python scripts/evaluate_distillation.py \
-  --config examples/unconditional/experiment.yaml \
-  --checkpoint runs/distillation/student.pt \
-  --nfe 100 --devices 1
+python scripts/train_distillation.py --config distillation.yaml \
+  --resume results/pdd_training/checkpoints/last.ckpt
 ```
 
-Повторите с конфигурациями motif scaffolding и binder design:
+Для возобновления нужны исходные веса teacher и тот же набор данных. Проверяется
+совпадение конфигурации. Для student inference достаточно собственного checkpoint:
+архитектура и веса находятся внутри него, файлы весов teacher не загружаются.
+
+## Сравнение teacher и student
+
+Запустить генерацию и штатную оценку на всех четырёх наборах:
 
 ```bash
-python scripts/evaluate_distillation.py --config examples/motif_scaffolding/experiment.yaml --checkpoint runs/distillation/student.pt --nfe 100 --devices 1
-python scripts/evaluate_distillation.py --config examples/binder_design/experiment.yaml --checkpoint runs/distillation/student.pt --nfe 100 --devices 1
+python scripts/evaluate_distillation.py --config distillation.yaml \
+  --checkpoint results/pdd_training/student.ckpt \
+  --model both --NFE 4 --teacher-nfe 100 \
+  --benchmarks unconditional motifbench rsvf binderbench \
+  --samples 5 --seed 100 --outdir results/pdd_nfe4_seed100
 ```
 
-Параметр `--nfe` обязателен. Он должен быть целым делителем `N`; например,
-для `N=1000` доступны 100, 50, 20 или 10 шагов. При оценке скрипт делает
-Euler-переходы и равномерно усредняет velocity-головы в каждой группе. Выходы
-сохраняются в отдельную папку с суффиксом
-`-student-nfe<NFE>`, чтобы результаты разных NFE не перезаписывали друг друга.
-Затем запускаются метрики Genie из секции `evaluation` (включая настроенную
-модель фолдинга и метрики конкретного бенчмарка).
+Здесь student делает ровно 4 вызова backbone, teacher — 100. NFE относится к
+интегрированию структуры: дополнительных вызовов Genie для декодирования
+последовательности нет, обе модели используют одинаковый ProteinMPNN при оценке.
+У teacher используется детерминированный DDIM (`eta=0`, `direction_scale=1`),
+чтобы сравнивать одну и ту же диффузионную ODE. Это отличается от рекомендованных
+в исходных примерах Genie task-specific `direction_scale=0.8/0.1/0.0`;
+результаты этого сравнения нельзя выдавать за воспроизведение их метрик.
 
-Для сравнения с teacher выполните обычную команду Genie на копии того же YAML
-эксперимента, указав teacher-чекпойнт в `generation.base.checkpoint`.
-Параметры датасета, число образцов, seed и секцию `evaluation` оставьте такими
-же. Отдельные выходные директории teacher и student позволяют напрямую
-сравнить созданные Genie evaluation отчёты и CSV. Чтобы сравнить несколько
-скоростей student, запустите команду ещё раз с разным `--nfe`; чекпойнт student
-при этом не меняется.
+Для другой скорости повторно обучать student не требуется:
 
-## Ограничения реализации
+```bash
+python scripts/evaluate_distillation.py --config distillation.yaml \
+  --checkpoint results/pdd_training/student.ckpt \
+  --model student --NFE 8 --benchmarks unconditional motifbench \
+  --samples 5 --seed 100 --outdir results/pdd_nfe8_seed100
+```
 
-Teacher target velocity определяется секущей штатного DDIM-перехода, так как
-сам Genie не задаёт непрерывное flow velocity. Student интегрирует эти скорости
-явным методом Эйлера по равномерной сетке. NFE должен делить N, чтобы fused
-группы имели одинаковое целое число голов. Внешние бенчмарк-данные, GPU и
-fold-модели необходимо подготовить отдельно в соответствии с README Genie.
+При N=64, L_min=1, L_max=64 допустимы NFE=1,2,4,8,16,32,64.
+В общем случае NFE должен делить N; L=N/NFE должен быть кратен L_min и не
+превышать L_max. Недопустимые значения отклоняются до генерации. Проверка использует
+конфигурацию из сохранённого student, даже если текущий YAML уже отредактирован.
+
+Быстрая проверка только генерации без ProteinMPNN/folding:
+
+```bash
+python scripts/evaluate_distillation.py --config distillation.yaml \
+  --checkpoint results/pdd_training/student.ckpt --model both --NFE 4 \
+  --teacher-nfe 100 --benchmarks unconditional --samples 1 \
+  --generate-only --outdir results/pdd_generation_check
+```
+
+Каждый запуск требует новую `--outdir` для каждой пары модель/набор:
+существующие результаты не перезаписываются. Teacher можно запустить отдельно
+через `--model teacher` (student checkpoint тогда не требуется).
+Загрузка модели, генерация, folding и reduce запускаются в отдельных процессах,
+чтобы освобождать GPU-память между этапами.
+
+## Где смотреть результаты
+
+```text
+results/pdd_nfe4_seed100/
+  comparison.csv
+  comparison.json
+  unconditional/teacher_nfe100/
+  unconditional/student_nfe4/
+  motifbench/teacher_nfe100/
+  motifbench/student_nfe4/
+  rsvf/...
+  binderbench/...
+```
+
+В каждой папке модели сохраняются разрешённый `experiment.yaml`, параметры
+сравнения `comparison.json`, `generation_stats/main_rank_0.json` с временем
+генерации и исходные PDB. У условных задач PDB и `results` расположены в
+подпапках отдельных задач. CSV сравнения содержит число сгенерированных и
+оценённых структур, средние доступных метрик и количество строк файлов успехов.
+Файл времени генерации включает fusion и запись выходов, но не folding.
+Столбцы отсутствуют, если оценка не запускалась или метрика недоступна.
+
+Для unconditional основная метрика — `scrmsd` (меньше лучше), успех `scrmsd<2 Å`.
+Для motif сравнивайте также `motif_ca_rmsd` и `motif_aa_rmsd` и три штатных
+критерия успеха scaffold. Для binder смотрите `complex_scrmsd`, `binder_ptm`,
+`min_interaction_pae` и `results/v0_success/success_info.csv`. Кластеры FoldSeek
+внутри `results` позволяют сравнить разнообразие. Это вычислительная проверка,
+экспериментальная валидация связывания в этот процесс не входит.
+
+Если folding прервался, повторите его для сохранённого эксперимента:
+
+```bash
+genie3 evaluate -c results/pdd_nfe4_seed100/unconditional/student_nfe4/experiment.yaml
+genie3 evaluate --reduce -c results/pdd_nfe4_seed100/unconditional/student_nfe4/experiment.yaml
+```
+
+При отдельном повторе оценки общий `comparison.csv` автоматически не обновляется;
+используйте обновлённые CSV в `results` соответствующего эксперимента.
+
+## Как реализованы скорости, индексы и fusion
+
+Время PDD `u` идёт от шума к структуре; время Genie равно `1-u`. Для исходной
+косинусной сетки с T шагами:
+
+```text
+omega = pi*T/(2*(T+1))
+alpha(u) = cos((1-u)*omega), sigma(u) = sin((1-u)*omega)
+A = alpha'/alpha, B = sigma' - A*sigma
+v = A*x + B*eps, eps = x - model['xl']
+```
+
+В целочисленных точках это совпадает с расписанием `diffusion/schedule.py`.
+Используется исходная центрированная система координат Genie. В последнем
+геометрическом слое `model['xl'] = p + R*(W*s+b)`. Backbone выдаёт `s`, локальную
+систему `(R,p)` и расширенный латент
+`[B*s, B*R^T*(x-p), A*R^T*x, B]`. Линейная голова скорости имеет веса
+`[-W, I, I, -b]`, после неё локальный вектор умножается на R. Таким образом
+teacher и каждая начальная голова student точно представляют скорость
+оригинального Genie, с погрешностью вычислений float32. Сохраняется вращательная
+эквивариантность; головы не заменяют локальные системы глобальной проекцией.
+Параметры backbone копируются из teacher; неиспользуемая финальная проекция и
+sequence head заморожены. Все активные параметры backbone и N голов обучаются.
+Dropout при дистилляции отключён у обеих моделей, градиенты student включены.
+
+`n` и `k` выбираются независимо для каждого образца. Для согласованных времён
+исправлены два смещения индексов в формулах `prompt.md`:
+
+1. Состояние в t_k получается суммированием интервалов **n,...,k-1**. При k=n
+   сумма пуста и X_k=X_n. Сумма до k включительно дала бы состояние в t_(k+1).
+2. При fusion голов n,...,n+L-1 знаменатель равен **t_(n+L)-t_n**. Иначе веса
+   не суммировались бы в 1, а при L=1 возникло бы деление на ноль.
+
+Продвижение student до X_k и целевая интеграция teacher не имеют градиента.
+Teacher делает `teacher_substeps` детерминированных DDIM-подшагов между t_k
+и t_(k+1); целевая средняя скорость — разность концов, делённая на длительность.
+Loss — MSE выбранной головы k по допустимым атомам, с нормировкой по каждой
+структуре, затем усреднением по пакету. Условия target/motif передаются как
+признаки Genie; отдельное жёсткое закрепление атомов в траектории не добавляется.
+
+При inference вначале вычисляются веса fused-голов отдельно для каждого блока
+сетки: `W_fused = sum(dt_i*W_i)/sum(dt_i)`. Затем каждый шаг вызывает backbone
+один раз и **одну** fused-голову; все N голов не вычисляются. Fusion корректен
+и для неравномерной сетки и не меняет сохранённые параметры. Интегратор студента —
+Эйлер с шагом, равным длительности соответствующего блока.
+
+## Проверки реализации
+
+После установки окружения:
+
+```bash
+python -m unittest discover -s tests -v
+```
+
+Тесты используют уменьшенную архитектуру из реальных модулей Genie с тестовыми
+весами. Они проверяют соответствие расписания, преобразование исходного выхода
+в скорость и DDIM-переход, fusion на неравномерной сетке, точное число NFE,
+градиенты student при замороженном teacher, маски паддинга и загрузку всех голов
+из checkpoint без внешних файлов teacher. Такие проверки подтверждают работу
+реализации, качество дистилляции оценивается только обучением на настоящих данных.
