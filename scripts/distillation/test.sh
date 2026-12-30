@@ -17,11 +17,12 @@ config=data/train/pdd_prepared/distillation.train.yaml
 if [ ! -f "$config" ]; then
     config=data/train/pdd_prepared/distillation.yaml
 fi
-checkpoint=results/pdd_training/student.ckpt
+checkpoint="${PDD_STUDENT_CHECKPOINT:-results/pdd_training/student.ckpt}"
 if [ ! -f "$config" ] || [ ! -f "$checkpoint" ]; then
     echo "Missing configuration or checkpoint; run setup.sh and train.sh first" >&2
     exit 1
 fi
+echo "Evaluating student checkpoint: $checkpoint"
 export GENIE3_COLABFOLD_BATCH="$ROOT/packages/colabfold-pdd/colabfold_batch"
 if [ ! -x "$GENIE3_COLABFOLD_BATCH" ]; then
     echo "Missing ColabFold launcher; run bash scripts/distillation/setup.sh first" >&2
