@@ -66,7 +66,7 @@ def generate(args):
                     euler=args.teacher_solver == "euler",
                 )
             else:
-                output = self.model.sample(features, nfe)
+                output = self.model.sample(features, nfe, solver=args.student_solver)
             if not torch.isfinite(output["xl"]).all():
                 raise FloatingPointError("Non-finite generated coordinates")
             if self.device.type == "cuda":
@@ -122,6 +122,7 @@ def main():
     parser.add_argument("--NFE", "--nfe", type=int, required=True,
                         help="Student backbone evaluations; must divide its N")
     parser.add_argument("--teacher-nfe", type=int, default=100)
+    parser.add_argument("--student-solver", choices=("euler", "ddim"), default="euler")
     parser.add_argument("--teacher-solver", choices=("ddim", "euler"), default="ddim")
     parser.add_argument("--teacher-schedule", choices=("native", "continuous"), default="native")
     parser.add_argument("--benchmarks", nargs="+", choices=tuple(BENCHMARKS), default=list(BENCHMARKS))
@@ -205,7 +206,8 @@ def main():
             config_path.write_text(yaml.safe_dump(experiment, sort_keys=False), encoding="utf-8")
             command = [sys.executable, str(Path(__file__).resolve()), "--config", args.config,
                        "--checkpoint", args.checkpoint, "--model", model, "--NFE", str(args.NFE),
-                       "--teacher-nfe", str(args.teacher_nfe), "--teacher-solver", args.teacher_solver,
+                       "--teacher-nfe", str(args.teacher_nfe), "--student-solver", args.student_solver,
+                       "--teacher-solver", args.teacher_solver,
                        "--teacher-schedule", args.teacher_schedule,
                        "--seed", str(args.seed),
                        "--accelerator", args.accelerator, "--worker-config", str(config_path)]
@@ -223,7 +225,7 @@ def main():
                         raise RuntimeError(f"Genie did not produce evaluation metrics in {row['results']}")
             stats = {"model": model, "NFE": nfe, "seed": args.seed, "benchmark": benchmark,
                      "checkpoint": args.checkpoint if model == "student" else config["teacher"]["checkpoint"],
-                     "solver": "pdd_fused_euler" if model == "student" else (
+                     "solver": f"pdd_fused_{args.student_solver}" if model == "student" else (
                          "uniform_euler" if args.teacher_solver == "euler" else f"{args.teacher_schedule}_ddim"
                      )}
             (root / "comparison.json").write_text(json.dumps(stats, indent=2), encoding="utf-8")

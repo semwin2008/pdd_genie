@@ -134,6 +134,12 @@ class DistillationTests(unittest.TestCase):
         teacher = self.teacher.sample(self.batch, 2, noise, euler=True)["xl"]
         torch.testing.assert_close(student, teacher, atol=5e-4, rtol=5e-4)
 
+    def test_initial_student_matches_teacher_ddim_on_same_grid(self):
+        noise = torch.randn_like(self.batch["gt_atom_positions"])
+        student = self.student.sample(self.batch, 2, noise, solver="ddim")["xl"]
+        teacher = self.teacher.sample(self.batch, 2, noise)["xl"]
+        torch.testing.assert_close(student, teacher, atol=2e-3, rtol=2e-3)
+
     def test_fusion_is_exact_for_nonuniform_grid(self):
         cfg = settings()
         cfg["time_grid"] = [0, .02, .08, .15, .31, .5, .7, .9, 1]

@@ -157,7 +157,9 @@ class ParallelStudent(nn.Module):
         return fused
 
     @torch.no_grad()
-    def sample(self, batch, nfe, initial_noise=None):
+    def sample(self, batch, nfe, initial_noise=None, solver="euler"):
+        if solver not in ("euler", "ddim"):
+            raise ValueError("Student solver must be euler or ddim")
         heads = self.fused_heads(nfe)
         length = self.config["N"] // nfe
         x = torch.randn_like(batch["gt_atom_positions"]) if initial_noise is None else initial_noise.clone()
@@ -168,7 +170,17 @@ class ParallelStudent(nn.Module):
             u = self.grid[start].expand(x.shape[0])
             latent, rotation = self.backbone(batch, x, u)
             velocity = rotate(rotation, head(latent)) * mask
-            x = (x + (self.grid[stop] - self.grid[start]) * velocity) * mask
+            if solver == "euler":
+                x = (x + (self.grid[stop] - self.grid[start]) * velocity) * mask
+            else:
+                next_u = self.grid[stop].expand(x.shape[0])
+                alpha, sigma, a, b = (v[:, None, None] for v in cosine_coefficients(u, self.backbone.n_timestep))
+                next_alpha, next_sigma, _, _ = (
+                    v[:, None, None] for v in cosine_coefficients(next_u, self.backbone.n_timestep)
+                )
+                eps = (velocity - a * x) / b
+                clean = (x - sigma * eps) / alpha
+                x = (next_alpha * clean + next_sigma * eps) * mask
         return {"xl": x}
 
 

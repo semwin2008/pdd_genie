@@ -45,7 +45,8 @@ fi
 student_nfe="${PDD_STUDENT_NFE:-$(python -c 'import yaml; print(yaml.safe_load(open("distillation.yaml", encoding="utf-8"))["NFE"])')}"
 python scripts/evaluate_distillation.py \
     --config "$config" --checkpoint "$checkpoint" \
-    --model both --NFE "$student_nfe" --teacher-nfe "${PDD_TEACHER_NFE:-100}" \
+    --model both --NFE "$student_nfe" --student-solver "${PDD_STUDENT_SOLVER:-euler}" \
+    --teacher-nfe "${PDD_TEACHER_NFE:-100}" \
     --teacher-solver "${PDD_TEACHER_SOLVER:-ddim}" \
     --teacher-schedule "${PDD_TEACHER_SCHEDULE:-native}" \
     --benchmarks unconditional motifbench rsvf binderbench \
