@@ -91,9 +91,11 @@ BinderBench — одна модель AlphaFold с одним recycle. Это п
 PDD_TEST_MAX_TASKS=5 bash scripts/distillation/test.sh
 ```
 
-Обе модели по умолчанию используют NFE=4 для сравнения при одинаковом числе
-вызовов генератора. Для отдельного сравнения с более точным teacher задайте
-`PDD_TEACHER_NFE` (например, 8 или 100).
+Исходная Genie3 использует 100 шагов генерации (NFE=100), согласно
+[статье авторов](https://pmc.ncbi.nlm.nih.gov/articles/PMC13174375/pdf/).
+Это отличается от 1000 шагов диффузионной сетки обучения. По умолчанию student
+делает NFE=16 — в 6,25 раза меньше вызовов backbone — и teacher делает NFE=100.
+`PDD_STUDENT_NFE` и `PDD_TEACHER_NFE` переопределяют эти значения для оценки.
 
 ### Источники структур и масштабирование
 
@@ -163,7 +165,7 @@ AlphaFold с одним recycle.
 | `N` | Число интервалов сетки и линейных голов студента |
 | `L_min` | Шаг выбора начального индекса: `n=L_min*randint(0,N/L_min)` |
 | `L_max` | Максимальная длина окна голов от `n`; у конца сетки окно обрезается |
-| `NFE` | Значение по умолчанию и проверка конфигурации; CLI оценки задаёт своё |
+| `NFE` | Число вызовов student при оценке через `test.sh`; обучение всех `N` голов от него не зависит |
 | `teacher_substeps` | Число шагов teacher внутри одного целевого интервала |
 | `time_grid` | Необязательная сетка из N+1 строго возрастающих чисел от 0 до 1 |
 | `max_steps`, `checkpoint_every_n_step` | Число обновлений и частота сохранения |
@@ -214,7 +216,7 @@ teacher, тот же набор данных и неизменённый кон�
 ## Сравнение teacher и student
 
 Скрипт проверки запускает генерацию и штатную оценку на всех четырёх наборах.
-Student и teacher делают по 4 вызова backbone. NFE относится к
+Student делает 16 вызовов backbone, teacher — 100. NFE относится к
 интегрированию структуры: дополнительных вызовов Genie для декодирования
 последовательности нет, обе модели используют одинаковый ProteinMPNN при оценке.
 У teacher используется детерминированный DDIM (`eta=0`, `direction_scale=1`),
@@ -241,10 +243,10 @@ Student и teacher делают по 4 вызова backbone. NFE относит
 results/pdd_validation_ГГГГММДД_ЧЧММСС/
   comparison.csv
   comparison.json
-  unconditional/teacher_nfe4/
-  unconditional/student_nfe4/
-  motifbench/teacher_nfe4/
-  motifbench/student_nfe4/
+  unconditional/teacher_nfe100/
+  unconditional/student_nfe16/
+  motifbench/teacher_nfe100/
+  motifbench/student_nfe16/
   rsvf/...
   binderbench/...
 ```

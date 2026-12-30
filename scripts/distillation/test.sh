@@ -41,9 +41,10 @@ task_options=()
 if [ -n "${PDD_TEST_MAX_TASKS:-}" ]; then
     task_options=(--max-tasks "$PDD_TEST_MAX_TASKS")
 fi
+student_nfe="${PDD_STUDENT_NFE:-$(python -c 'import yaml; print(yaml.safe_load(open("distillation.yaml", encoding="utf-8"))["NFE"])')}"
 python scripts/evaluate_distillation.py \
     --config "$config" --checkpoint "$checkpoint" \
-    --model both --NFE 4 --teacher-nfe "${PDD_TEACHER_NFE:-4}" \
+    --model both --NFE "$student_nfe" --teacher-nfe "${PDD_TEACHER_NFE:-100}" \
     --benchmarks unconditional motifbench rsvf binderbench \
     --samples "${PDD_TEST_SAMPLES:-1}" "${eval_options[@]}" "${task_options[@]}" --outdir "$outdir"
 echo "Validation complete: $outdir/comparison.csv"
