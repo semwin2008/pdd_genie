@@ -9,6 +9,7 @@ import torch
 
 from genie3.generation.config.model.v1 import config as v1_config
 from genie3.generation.diffusion.schedule import get_betas
+from genie3.generation.diffusion.sampler.ddim import DDIMSampler
 from genie3.generation.distillation import (
     GenieVelocityBackbone, ParallelStudent, VelocityTeacher, block_length,
     build_student, cosine_coefficients, load_student, parallel_decoding_loss,
@@ -94,6 +95,21 @@ class DistillationTests(unittest.TestCase):
         expected = (alpha_next * (x - sigma * eps) / alpha + sigma_next * eps)
         expected *= self.batch["gt_atom_mask"][..., None]
         torch.testing.assert_close(self.teacher.integrate(self.batch, x, u, stop), expected, atol=3e-5, rtol=3e-5)
+
+    def test_teacher_interval_matches_native_ddim_step_at_same_times(self):
+        sampler = DDIMSampler(
+            n_sample_step=4, direction_scale=1.0, noise_scale=1.0,
+            eta=0.0, verbose=False,
+        )
+        sampler.set_n_timestep(1000)
+        sampler.set_betas(get_betas(1000, "cosine"))
+        x = self.batch["gt_atom_positions"]
+        step = torch.tensor([751, 251])
+        native = sampler._step(self.original, self.batch, x, step, 250)
+        start = 1 - step.float() / 1000
+        stop = 1 - (step.float() - 250) / 1000
+        wrapped = self.teacher.integrate(self.batch, x, start, stop)
+        torch.testing.assert_close(wrapped, native, atol=2e-3, rtol=2e-3)
 
     def test_fusion_is_exact_for_nonuniform_grid(self):
         cfg = settings()
