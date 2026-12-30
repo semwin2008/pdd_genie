@@ -13,7 +13,10 @@ source "$CONDA_ROOT/etc/profile.d/conda.sh"
 conda activate genie3
 set -u
 
-config=data/train/pdd_prepared/distillation.yaml
+config=data/train/pdd_prepared/distillation.train.yaml
+if [ ! -f "$config" ]; then
+    config=data/train/pdd_prepared/distillation.yaml
+fi
 checkpoint=results/pdd_training/student.ckpt
 if [ ! -f "$config" ] || [ ! -f "$checkpoint" ]; then
     echo "Missing configuration or checkpoint; run setup.sh and train.sh first" >&2

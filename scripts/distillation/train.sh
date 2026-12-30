@@ -18,5 +18,7 @@ if [ ! -f "$config" ]; then
     echo "Missing $config; preparing AFDB/Pinder data now." >&2
     bash scripts/distillation/prepare_data.sh
 fi
-python scripts/train_distillation.py --config "$config" "$@"
+run_config=data/train/pdd_prepared/distillation.train.yaml
+python scripts/distillation/build_train_config.py --prepared "$config" --output "$run_config"
+python scripts/train_distillation.py --config "$run_config" "$@"
 echo "Training complete: results/pdd_training/student.ckpt"
