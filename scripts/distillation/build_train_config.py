@@ -27,6 +27,16 @@ def main() -> None:
         dataset["datadir"] = prepared_datasets[name]["datadir"]
         dataset["max_n_res"] = prepared_datasets[name]["max_n_res"]
 
+    token_limit = source["data"]["max_n_token"]
+    for name, dataset in source_datasets.items():
+        minimum_tokens = source["BATCH_SIZE"] * dataset["min_n_res"]
+        if minimum_tokens > token_limit:
+            parser.error(
+                f"BATCH_SIZE={source['BATCH_SIZE']} requires at least {minimum_tokens} "
+                f"tokens for {name}, but max_n_token={token_limit}; lower BATCH_SIZE "
+                "or raise data.max_n_token"
+            )
+
     # Setup sets a 1000-step starter run; an edited source value overrides it.
     if source["max_steps"] == 100000:
         source["max_steps"] = prepared["max_steps"]
