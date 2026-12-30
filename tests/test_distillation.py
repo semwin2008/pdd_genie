@@ -111,6 +111,23 @@ class DistillationTests(unittest.TestCase):
         wrapped = self.teacher.integrate(self.batch, x, start, stop)
         torch.testing.assert_close(wrapped, native, atol=2e-3, rtol=2e-3)
 
+    def test_native_teacher_sampling_matches_genie_sampler(self):
+        sampler = DDIMSampler(
+            n_sample_step=4, direction_scale=1.0, noise_scale=1.0,
+            eta=0.0, verbose=False,
+        )
+        sampler.set_n_timestep(1000)
+        sampler.set_betas(get_betas(1000, "cosine"))
+        raw = batchify_np_features([create_np_features_from_length(7)])
+        batch = prepare_tensor_features({key: torch.as_tensor(value) for key, value in raw.items()})
+        torch.manual_seed(17)
+        native = sampler.sample(self.original, batch)["xl"]
+        torch.manual_seed(17)
+        wrapped = self.teacher.sample(batch, 4, native_schedule=True)["xl"]
+        torch.testing.assert_close(wrapped, native, atol=2e-3, rtol=2e-3)
+        with self.assertRaises(ValueError):
+            self.teacher.sample(batch, 16, native_schedule=True)
+
     def test_fusion_is_exact_for_nonuniform_grid(self):
         cfg = settings()
         cfg["time_grid"] = [0, .02, .08, .15, .31, .5, .7, .9, 1]

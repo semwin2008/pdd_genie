@@ -200,14 +200,25 @@ class VelocityTeacher(nn.Module):
         return x
 
     @torch.no_grad()
-    def sample(self, batch, nfe, initial_noise=None):
+    def sample(self, batch, nfe, initial_noise=None, native_schedule=False):
         if nfe < 1:
             raise ValueError("NFE must be positive")
+        n_timestep = self.backbone.n_timestep
+        if native_schedule and n_timestep % nfe:
+            raise ValueError("Native Genie DDIM requires teacher NFE to divide n_timestep")
         x = torch.randn_like(batch["gt_atom_positions"]) if initial_noise is None else initial_noise.clone()
         x *= batch["gt_atom_mask"][..., None]
-        for index in range(nfe):
-            start = x.new_full((x.shape[0],), index / nfe)
-            stop = x.new_full((x.shape[0],), (index + 1) / nfe)
+        if native_schedule:
+            step_size = n_timestep // nfe
+            intervals = (
+                (1 - step / n_timestep, 1 - max(step - step_size, 0) / n_timestep)
+                for step in reversed(range(1, n_timestep + 1, step_size))
+            )
+        else:
+            intervals = ((index / nfe, (index + 1) / nfe) for index in range(nfe))
+        for start_time, stop_time in intervals:
+            start = x.new_full((x.shape[0],), start_time)
+            stop = x.new_full((x.shape[0],), stop_time)
             x = self.integrate(batch, x, start, stop)
         return {"xl": x}
 
