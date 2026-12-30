@@ -206,19 +206,27 @@ class VelocityTeacher(nn.Module):
         n_timestep = self.backbone.n_timestep
         if native_schedule and n_timestep % nfe:
             raise ValueError("Native Genie DDIM requires teacher NFE to divide n_timestep")
+        if native_schedule:
+            from genie3.generation.diffusion.schedule import get_betas
+            from genie3.generation.diffusion.sampler.ddim import DDIMSampler
+
+            sampler = DDIMSampler(
+                n_sample_step=nfe, direction_scale=1.0, noise_scale=1.0,
+                eta=0.0, verbose=False,
+            )
+            sampler.set_n_timestep(n_timestep)
+            sampler.set_betas(get_betas(n_timestep, "cosine").to(batch["gt_atom_positions"].device))
+            x = torch.randn_like(batch["gt_atom_positions"]) if initial_noise is None else initial_noise.clone()
+            step_size = n_timestep // nfe
+            for step in reversed(range(1, n_timestep + 1, step_size)):
+                times = torch.full((x.shape[0],), step, device=x.device, dtype=torch.long)
+                x = sampler._step(self.backbone.denoiser, batch, x, times, step_size)
+            return {"xl": x}
         x = torch.randn_like(batch["gt_atom_positions"]) if initial_noise is None else initial_noise.clone()
         x *= batch["gt_atom_mask"][..., None]
-        if native_schedule:
-            step_size = n_timestep // nfe
-            intervals = (
-                (1 - step / n_timestep, 1 - max(step - step_size, 0) / n_timestep)
-                for step in reversed(range(1, n_timestep + 1, step_size))
-            )
-        else:
-            intervals = ((index / nfe, (index + 1) / nfe) for index in range(nfe))
-        for start_time, stop_time in intervals:
-            start = x.new_full((x.shape[0],), start_time)
-            stop = x.new_full((x.shape[0],), stop_time)
+        for index in range(nfe):
+            start = x.new_full((x.shape[0],), index / nfe)
+            stop = x.new_full((x.shape[0],), (index + 1) / nfe)
             x = self.integrate(batch, x, start, stop)
         return {"xl": x}
 
