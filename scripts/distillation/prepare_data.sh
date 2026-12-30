@@ -13,8 +13,10 @@ archive=UP000000805_243232_METJA_v4.tar
 archive_path="data/train/source_archives/$archive"
 mkdir -p "$(dirname "$archive_path")"
 if [ ! -s "$archive_path" ]; then
-    curl -fL --retry 3 -o "$archive_path.part" \
-        "http://ftp.ebi.ac.uk/pub/databases/alphafold/v4/$archive"
+    curl -4 -fL -C - --retry 10 --retry-all-errors --retry-delay 2 \
+        -o "$archive_path.part" \
+        "https://ftp.ebi.ac.uk/pub/databases/alphafold/v4/$archive"
+    tar -tf "$archive_path.part" >/dev/null
     mv "$archive_path.part" "$archive_path"
 fi
 
