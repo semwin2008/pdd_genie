@@ -128,6 +128,12 @@ class DistillationTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.teacher.sample(batch, 16, native_schedule=True)
 
+    def test_initial_student_matches_teacher_euler_on_same_grid(self):
+        noise = torch.randn_like(self.batch["gt_atom_positions"])
+        student = self.student.sample(self.batch, 2, noise)["xl"]
+        teacher = self.teacher.sample(self.batch, 2, noise, euler=True)["xl"]
+        torch.testing.assert_close(student, teacher, atol=5e-4, rtol=5e-4)
+
     def test_fusion_is_exact_for_nonuniform_grid(self):
         cfg = settings()
         cfg["time_grid"] = [0, .02, .08, .15, .31, .5, .7, .9, 1]

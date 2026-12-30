@@ -200,9 +200,11 @@ class VelocityTeacher(nn.Module):
         return x
 
     @torch.no_grad()
-    def sample(self, batch, nfe, initial_noise=None, native_schedule=False):
+    def sample(self, batch, nfe, initial_noise=None, native_schedule=False, euler=False):
         if nfe < 1:
             raise ValueError("NFE must be positive")
+        if euler and native_schedule:
+            raise ValueError("Euler sampling uses the uniform student time grid")
         n_timestep = self.backbone.n_timestep
         if native_schedule and n_timestep % nfe:
             raise ValueError("Native Genie DDIM requires teacher NFE to divide n_timestep")
@@ -227,7 +229,10 @@ class VelocityTeacher(nn.Module):
         for index in range(nfe):
             start = x.new_full((x.shape[0],), index / nfe)
             stop = x.new_full((x.shape[0],), (index + 1) / nfe)
-            x = self.integrate(batch, x, start, stop)
+            if euler:
+                x = (x + (stop - start)[:, None, None] * self(batch, x, start)) * batch["gt_atom_mask"][..., None]
+            else:
+                x = self.integrate(batch, x, start, stop)
         return {"xl": x}
 
 

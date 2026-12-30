@@ -61,7 +61,10 @@ def generate(args):
         def test_step(self, batch, batch_idx):
             features = prepare_tensor_features(batch[0], reduce_dim=0)
             if args.model == "teacher":
-                output = self.model.sample(features, nfe, native_schedule=args.teacher_schedule == "native")
+                output = self.model.sample(
+                    features, nfe, native_schedule=args.teacher_solver == "ddim" and args.teacher_schedule == "native",
+                    euler=args.teacher_solver == "euler",
+                )
             else:
                 output = self.model.sample(features, nfe)
             if not torch.isfinite(output["xl"]).all():
@@ -119,6 +122,7 @@ def main():
     parser.add_argument("--NFE", "--nfe", type=int, required=True,
                         help="Student backbone evaluations; must divide its N")
     parser.add_argument("--teacher-nfe", type=int, default=100)
+    parser.add_argument("--teacher-solver", choices=("ddim", "euler"), default="ddim")
     parser.add_argument("--teacher-schedule", choices=("native", "continuous"), default="native")
     parser.add_argument("--benchmarks", nargs="+", choices=tuple(BENCHMARKS), default=list(BENCHMARKS))
     parser.add_argument("--samples", type=int, default=5, help="Per length or per problem")
@@ -201,7 +205,8 @@ def main():
             config_path.write_text(yaml.safe_dump(experiment, sort_keys=False), encoding="utf-8")
             command = [sys.executable, str(Path(__file__).resolve()), "--config", args.config,
                        "--checkpoint", args.checkpoint, "--model", model, "--NFE", str(args.NFE),
-                       "--teacher-nfe", str(args.teacher_nfe), "--teacher-schedule", args.teacher_schedule,
+                       "--teacher-nfe", str(args.teacher_nfe), "--teacher-solver", args.teacher_solver,
+                       "--teacher-schedule", args.teacher_schedule,
                        "--seed", str(args.seed),
                        "--accelerator", args.accelerator, "--worker-config", str(config_path)]
             subprocess.run(command, check=True)
@@ -218,7 +223,9 @@ def main():
                         raise RuntimeError(f"Genie did not produce evaluation metrics in {row['results']}")
             stats = {"model": model, "NFE": nfe, "seed": args.seed, "benchmark": benchmark,
                      "checkpoint": args.checkpoint if model == "student" else config["teacher"]["checkpoint"],
-                     "solver": "pdd_fused_euler" if model == "student" else f"{args.teacher_schedule}_ddim"}
+                     "solver": "pdd_fused_euler" if model == "student" else (
+                         "uniform_euler" if args.teacher_solver == "euler" else f"{args.teacher_schedule}_ddim"
+                     )}
             (root / "comparison.json").write_text(json.dumps(stats, indent=2), encoding="utf-8")
             rows.extend(summarize(root, model, benchmark, nfe))
     destination = Path(args.outdir)

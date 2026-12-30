@@ -8,7 +8,7 @@ BATCH_SIZE: 1
 LR: 0.0001
 N: 64
 L_min: 4
-L_max: 8
+L_max: 16
 NFE: 16
 # Optional nonuniform time_grid: N+1 strictly increasing values from 0 to 1.
 teacher_substeps: 4
