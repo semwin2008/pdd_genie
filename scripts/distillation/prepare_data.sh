@@ -33,5 +33,5 @@ if [ ! -s "$archive_path" ]; then
 fi
 
 python scripts/setup/prepare_distillation_data.py \
-    --afdb-archive "$archive_path" --max-steps "${PDD_MAX_STEPS:-1000}"
+    --afdb-archive "$archive_path" --max-steps "${PDD_MAX_STEPS:-20000}"
 echo "Training data ready: data/train/pdd_prepared/distillation.yaml"

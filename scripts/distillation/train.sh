@@ -21,4 +21,5 @@ fi
 run_config=data/train/pdd_prepared/distillation.train.yaml
 python scripts/distillation/build_train_config.py --prepared "$config" --output "$run_config"
 python scripts/train_distillation.py --config "$run_config" "$@"
-echo "Training complete: results/pdd_training/student.ckpt"
+training_outdir="$(python -c 'import sys, yaml; print(yaml.safe_load(open(sys.argv[1], encoding="utf-8"))["outdir"])' "$run_config")"
+echo "Training complete: $training_outdir/student.ckpt"

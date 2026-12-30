@@ -17,5 +17,6 @@ if ! command -v tensorboard >/dev/null 2>&1; then
     python -m pip install tensorboard
 fi
 
-exec tensorboard --logdir "${PDD_TENSORBOARD_LOGDIR:-$ROOT/results/pdd_training/tensorboard}" \
+training_outdir="$(python -c 'import pathlib, yaml; print((pathlib.Path(yaml.safe_load(open("distillation.yaml", encoding="utf-8"))["outdir"]) / "tensorboard").resolve())')"
+exec tensorboard --logdir "${PDD_TENSORBOARD_LOGDIR:-$training_outdir}" \
     --host 127.0.0.1 --port "${PDD_TENSORBOARD_PORT:-6006}"

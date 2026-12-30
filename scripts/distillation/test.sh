@@ -17,9 +17,14 @@ config=data/train/pdd_prepared/distillation.train.yaml
 if [ ! -f "$config" ]; then
     config=data/train/pdd_prepared/distillation.yaml
 fi
-checkpoint="${PDD_STUDENT_CHECKPOINT:-results/pdd_training/student.ckpt}"
-if [ ! -f "$config" ] || [ ! -f "$checkpoint" ]; then
+if [ ! -f "$config" ]; then
     echo "Missing configuration or checkpoint; run setup.sh and train.sh first" >&2
+    exit 1
+fi
+training_outdir="$(python -c 'import sys, yaml; print(yaml.safe_load(open(sys.argv[1], encoding="utf-8"))["outdir"])' "$config")"
+checkpoint="${PDD_STUDENT_CHECKPOINT:-$training_outdir/student.ckpt}"
+if [ ! -f "$checkpoint" ]; then
+    echo "Missing student checkpoint $checkpoint; run train.sh first" >&2
     exit 1
 fi
 echo "Evaluating student checkpoint: $checkpoint"

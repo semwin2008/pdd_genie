@@ -118,7 +118,7 @@ def main():
     parser.add_argument("--pinder-limit", type=int, default=128)
     parser.add_argument("--max-residues", type=int, default=192)
     parser.add_argument("--workers", type=int, default=12)
-    parser.add_argument("--max-steps", type=int, default=1000)
+    parser.add_argument("--max-steps", type=int, default=20000)
     args = parser.parse_args()
     if min(args.afdb_limit, args.pinder_limit, args.workers, args.max_steps) < 1:
         parser.error("Limits, workers, and max-steps must be positive")

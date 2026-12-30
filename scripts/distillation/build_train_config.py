@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 from pathlib import Path
 
 import yaml
@@ -37,9 +38,15 @@ def main() -> None:
                 "or raise data.max_n_token"
             )
 
-    # Setup sets a 1000-step starter run; an edited source value overrides it.
-    if source["max_steps"] == 100000:
-        source["max_steps"] = prepared["max_steps"]
+    # Training settings come from the root config, even when setup ran earlier.
+    # An explicit environment override keeps short smoke runs convenient.
+    if "PDD_MAX_STEPS" in os.environ:
+        try:
+            source["max_steps"] = int(os.environ["PDD_MAX_STEPS"])
+        except ValueError:
+            parser.error("PDD_MAX_STEPS must be a positive integer")
+        if source["max_steps"] < 1:
+            parser.error("PDD_MAX_STEPS must be a positive integer")
     source["checkpoint_every_n_step"] = min(
         source["checkpoint_every_n_step"], source["max_steps"]
     )
