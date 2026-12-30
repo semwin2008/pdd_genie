@@ -57,6 +57,8 @@ def main():
         def __init__(self):
             super().__init__()
             self.student = build_student(teacher, config)
+            if not config.get("train_backbone", True):
+                self.student.backbone.requires_grad_(False)
             # Keep frozen teacher out of student/optimizer checkpoints.
             self._teacher_holder = [teacher]
             self._resume_rng = None

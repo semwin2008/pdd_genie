@@ -7,8 +7,8 @@ seed: 100
 BATCH_SIZE: 1
 LR: 0.0001
 N: 64
-L_min: 1
-L_max: 64
+L_min: 4
+L_max: 8
 NFE: 16
 # Optional nonuniform time_grid: N+1 strictly increasing values from 0 to 1.
 teacher_substeps: 4
@@ -16,6 +16,8 @@ max_steps: 100000
 checkpoint_every_n_step: 1000
 accumulate_grad_batches: 1
 gradient_clip_val: 1.0
+# Keep the pretrained Genie representation fixed on the small prepared dataset.
+train_backbone: false
 data:
   max_n_token: 2048
   dataset:

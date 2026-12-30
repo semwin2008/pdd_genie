@@ -23,6 +23,8 @@ def validate_config(config):
         raise ValueError("N must be divisible by L_min")
     if not math.isfinite(config["LR"]) or config["LR"] <= 0:
         raise ValueError("LR must be finite and positive")
+    if type(config.get("train_backbone", True)) is not bool:
+        raise ValueError("train_backbone must be a boolean")
     grid = torch.as_tensor(config.get("time_grid", torch.linspace(0, 1, n + 1)))
     if grid.shape != (n + 1,) or not torch.isfinite(grid).all():
         raise ValueError("time_grid must contain N+1 finite values")
