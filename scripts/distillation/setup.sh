@@ -60,7 +60,9 @@ bash scripts/distillation/prepare_data.sh
 
 stage="installing CUDA Toolkit"
 if [ ! -x "$CONDA_PREFIX/bin/nvcc" ] || ! "$CONDA_PREFIX/bin/nvcc" --version | grep -q 'release 12.8'; then
+    set +u
     conda install -y -c nvidia 'cuda-toolkit=12.8'
+    set -u
 fi
 export CUDA_HOME="$CONDA_PREFIX"
 "$CUDA_HOME/bin/nvcc" --version

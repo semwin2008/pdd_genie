@@ -37,16 +37,21 @@ status_note() {
 
 run_logged() {
     if [ "$VERBOSE" -eq 1 ]; then
+        set +u
         "$@"
+        set -u
         return
     fi
 
+    set +u
     if ! "$@" >>"$LOG_FILE" 2>&1; then
+        set -u
         echo
         echo "Setup failed while running: $*" >&2
         echo "Detailed log: $LOG_FILE" >&2
         exit 1
     fi
+    set -u
 }
 
 usage() {
