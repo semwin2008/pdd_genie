@@ -62,7 +62,7 @@ def generate(args):
             features = prepare_tensor_features(batch[0], reduce_dim=0)
             if args.model == "teacher":
                 output = self.model.sample(
-                    features, nfe, native_schedule=args.teacher_solver == "ddim" and args.teacher_schedule == "native",
+                    features, nfe, native_schedule=args.teacher_schedule == "native",
                     euler=args.teacher_solver == "euler",
                 )
             else:
@@ -226,7 +226,7 @@ def main():
             stats = {"model": model, "NFE": nfe, "seed": args.seed, "benchmark": benchmark,
                      "checkpoint": args.checkpoint if model == "student" else config["teacher"]["checkpoint"],
                      "solver": f"pdd_fused_{args.student_solver}" if model == "student" else (
-                         "uniform_euler" if args.teacher_solver == "euler" else f"{args.teacher_schedule}_ddim"
+                         f"{args.teacher_schedule}_{args.teacher_solver}"
                      )}
             (root / "comparison.json").write_text(json.dumps(stats, indent=2), encoding="utf-8")
             rows.extend(summarize(root, model, benchmark, nfe))

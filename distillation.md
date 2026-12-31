@@ -42,6 +42,8 @@ FoldSeek и отдельное окружение ColabFold. Он скачива
 teacher и манифесты, затем готовит локальные структуры и конфигурацию.
 Повторный запуск использует уже скачанный архив и существующие окружения.
 Подробные логи установщика находятся в `logs/setup/`.
+Для оценки только teacher можно задать `PDD_SKIP_TRAIN_DATA=1` при запуске
+`setup.sh`: веса и инструменты оценки установятся без загрузки структур AFDB/Pinder.
 
 ```bash
 bash scripts/distillation/train.sh
@@ -237,8 +239,9 @@ Student делает 16 вызовов backbone, teacher — 100. NFE относ
 из 1000. Локальный DDIM-переход преобразованного teacher численно совпадает со
 штатным sampler на одинаковых timesteps. Для сравнения Эйлера и DDIM на общей
 непрерывной сетке задайте `PDD_TEACHER_SCHEDULE=continuous`.
-Для teacher с методом Эйлера задайте `PDD_TEACHER_SOLVER=euler`; он использует
-равномерную сетку от 0 до 1, совпадающую с сеткой student при NFE=16.
+Для teacher с методом Эйлера задайте `PDD_TEACHER_SOLVER=euler`.
+`PDD_TEACHER_SCHEDULE=native` использует те же временные точки, что штатный
+DDIM Genie, а `PDD_TEACHER_SCHEDULE=continuous` — равномерную сетку от 0 до 1.
 Для диагностического запуска student через DDIM задайте
 `PDD_STUDENT_SOLVER=ddim`. Головы обучаются для Эйлерова перехода, поэтому
 результат DDIM нужно сравнивать отдельно с обычным `PDD_STUDENT_SOLVER=euler`.

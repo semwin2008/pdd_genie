@@ -55,8 +55,12 @@ python -c 'import torch; assert torch.cuda.is_available(); print(torch.__version
 stage="downloading teacher weights and manifests"
 bash scripts/setup/download.sh --weights --data
 
-stage="preparing AFDB and Pinder structures"
-bash scripts/distillation/prepare_data.sh
+if [ "${PDD_SKIP_TRAIN_DATA:-0}" != "1" ]; then
+    stage="preparing AFDB and Pinder structures"
+    bash scripts/distillation/prepare_data.sh
+else
+    echo "Skipping AFDB/Pinder preparation for teacher-only evaluation"
+fi
 
 stage="installing CUDA Toolkit"
 if [ ! -x "$CONDA_PREFIX/bin/nvcc" ] || ! "$CONDA_PREFIX/bin/nvcc" --version | grep -q 'release 12.8'; then

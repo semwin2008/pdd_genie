@@ -128,6 +128,20 @@ class DistillationTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.teacher.sample(batch, 16, native_schedule=True)
 
+    def test_native_teacher_euler_uses_ddim_time_grid(self):
+        raw = batchify_np_features([create_np_features_from_length(7)])
+        batch = prepare_tensor_features({key: torch.as_tensor(value) for key, value in raw.items()})
+        torch.manual_seed(17)
+        noise = torch.randn_like(batch["gt_atom_positions"])
+        actual = self.teacher.sample(batch, 4, initial_noise=noise, native_schedule=True, euler=True)["xl"]
+        mask = batch["gt_atom_mask"][..., None]
+        expected = noise * mask
+        for step in (751, 501, 251, 1):
+            start = expected.new_full((expected.shape[0],), 1 - step / 1000)
+            stop = expected.new_full((expected.shape[0],), 1 - max(step - 250, 0) / 1000)
+            expected = (expected + (stop - start)[:, None, None] * self.teacher(batch, expected, start)) * mask
+        torch.testing.assert_close(actual, expected, atol=1e-5, rtol=1e-5)
+
     def test_initial_student_matches_teacher_euler_on_same_grid(self):
         noise = torch.randn_like(self.batch["gt_atom_positions"])
         student = self.student.sample(self.batch, 2, noise)["xl"]
