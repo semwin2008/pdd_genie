@@ -48,14 +48,15 @@ bash scripts/setup/download.sh --data
 ProteinMPNN и другие. `download.sh --weights` кладёт конфиг и checkpoint
 Genie в `pretrained/v1/`. Опция `--data` скачивает только CSV-манифесты:
 тренировочные PDB не включены. Для проверочного обучения создайте отдельный
-набор из 200 структур AlphaFold DB длиной до 128 остатков:
+набор из 100 структур *E. coli* AlphaFold DB длиной до 128 остатков:
 
 ```bash
-python scripts/distillation/prepare_afdb.py --count 200 --max-length 128
+python scripts/distillation/prepare_afdb.py --count 100 --max-length 128
 ```
 
-Скрипт берёт идентификаторы из манифеста, скачивает PDB из AlphaFold DB и
-сохраняет их в `data/train/pdd_afdb/`. Структуры задач бенчмарков в этот
+Скрипт читает официальный архив протеома *E. coli* через FTP AlphaFold DB,
+отбирает структуры по длине и pLDDT и сохраняет в `data/train/pdd_afdb/`.
+Структуры задач бенчмарков в этот
 набор не входят. Все относительные пути ниже считаются от корня репозитория.
 
 ## Обучение student
