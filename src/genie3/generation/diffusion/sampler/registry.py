@@ -35,6 +35,10 @@ def get_diffusion_sampler(config: ConfigDict) -> Sampler:
         from genie3.generation.diffusion.sampler.pdd import PDDSampler
 
         return PDDSampler(**config.sampler)
+    elif config.name == "flow":
+        from genie3.generation.diffusion.sampler.flow import FlowSampler
+
+        return FlowSampler(**config.sampler)
     else:
         logging.error(f"Invalid diffusion sampler: {config.name}")
         exit(0)

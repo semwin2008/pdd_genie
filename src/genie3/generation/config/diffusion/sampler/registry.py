@@ -29,6 +29,9 @@ def get_diffusion_sampler_config(source: str) -> ConfigDict:
     elif source == "pdd":
         return ConfigDict({"n_grid": 100, "nfe": 10, "l_max": 10,
                            "predict_sequence": True})
+    elif source == "flow":
+        return ConfigDict({"n_grid": 100, "nfe": 100,
+                           "predict_sequence": True})
     else:
         logging.error(f"Invalid diffusion sampler source: {source}")
         exit(0)

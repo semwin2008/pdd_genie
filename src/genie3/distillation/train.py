@@ -3,30 +3,18 @@
 from __future__ import annotations
 
 import argparse
-from collections import OrderedDict
 from pathlib import Path
 
 import torch
 import yaml
 
-from genie3.distillation.core import ParallelStudent, distillation_loss, validate_schedule
+from genie3.distillation.core import (FlowTeacher, ParallelStudent, distillation_loss,
+                                      load_genie_backbone, validate_schedule)
 from genie3.generation.config.registry import get_config
 from genie3.generation.data.data_module import GenieDataModule
 from genie3.generation.diffusion.schedule import get_betas
 from genie3.generation.model.registry import get_model
 from genie3.generation.utils.feat_utils import prepare_tensor_features
-
-
-def load_teacher(model, checkpoint_path):
-    checkpoint = torch.load(checkpoint_path, map_location="cpu", weights_only=False)
-    state = checkpoint["state_dict"]
-    weights = OrderedDict()
-    for key, value in state.items():
-        key = key.replace("_orig_mod.", "").replace(
-            ".linear_motif_template.", ".linear_cond_template.")
-        if key.startswith("model."):
-            weights[key[len("model."):]] = value
-    model.load_state_dict(weights, strict=True)
 
 
 def main(argv=None):
@@ -48,16 +36,20 @@ def main(argv=None):
     torch.manual_seed(int(train_spec.get("seed", 100)))
 
     genie_config = get_config(spec["teacher"]["config"])
-    teacher = get_model(genie_config.model)
-    load_teacher(teacher, spec["teacher"]["checkpoint"])
-    teacher.to(device).eval().requires_grad_(False)
-    backbone = get_model(genie_config.model)
-    backbone.load_state_dict(teacher.state_dict())
+    if train_spec.get("afdb_datadir"):
+        genie_config.data.dataset.pop("pinder", None)
+        genie_config.data.dataset.afdb.datadir = train_spec["afdb_datadir"]
+        genie_config.data.dataset.afdb.weight = 1.0
     diffusion_cfg = genie_config.diffusion.diffusion
     betas = get_betas(diffusion_cfg.n_timestep, diffusion_cfg.schedule)
     alphas = torch.cumprod(1 - betas, dim=0)
-    student = ParallelStudent(backbone, l_max, alphas)
+    teacher = FlowTeacher(get_model(genie_config.model), alphas, n)
+    load_genie_backbone(teacher.backbone, spec["teacher"]["checkpoint"])
+    backbone = get_model(genie_config.model)
+    backbone.load_state_dict(teacher.backbone.state_dict())
+    student = ParallelStudent(backbone, l_max, alphas, teacher.head)
     student.n_grid = n
+    teacher.to(device).eval().requires_grad_(False)
     student.to(device).train()
     optimizer = torch.optim.Adam(student.parameters(), lr=float(train_spec.get("lr", 1e-5)))
     checkpoint_path = Path(train_spec.get("checkpoint", "runs/distillation/student.pt"))

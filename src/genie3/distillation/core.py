@@ -1,12 +1,14 @@
-"""Genie-backed velocity model and parallel decoding objective.
+"""Change of variables from Genie diffusion to a deterministic flow field.
 
-Progress time u runs from pure noise (0) to clean coordinates (1), opposite
-to Genie's diffusion time.  The original V1 model has no linear velocity head:
-its StructureNet predicts coordinates.  We retain that network as the backbone
-and put identity-initialized linear heads on the velocity induced by its output.
+Progress time u runs from noise (0) to structure (1), opposite to Genie's
+diffusion time. Genie predicts noise; its VP schedule defines a deterministic
+velocity field. An identity linear head makes the teacher/student head copy
+explicit without changing the pretrained function.
 """
 
 from __future__ import annotations
+
+from collections import OrderedDict
 
 import torch
 from torch import nn
@@ -18,6 +20,18 @@ def validate_schedule(n: int, l_min: int, l_max: int, nfe: int) -> None:
         raise ValueError("Require positive N, L_min <= L_max, N % L_min == 0 and N % NFE == 0")
     if l_max > n or n // nfe > l_max:
         raise ValueError("Require L_max <= N and N/NFE <= L_max")
+
+
+def load_genie_backbone(model: nn.Module, checkpoint_path: str) -> None:
+    """Load Genie's Lightning checkpoint into a bare denoiser."""
+    checkpoint = torch.load(checkpoint_path, map_location="cpu", weights_only=False)
+    weights = OrderedDict()
+    for key, value in checkpoint["state_dict"].items():
+        key = key.replace("_orig_mod.", "").replace(
+            ".linear_motif_template.", ".linear_cond_template.")
+        if key.startswith("model."):
+            weights[key[len("model."):]] = value
+    model.load_state_dict(weights, strict=True)
 
 
 def _ddim_velocity(prediction, alphas, x, index, n_grid, width=1.0):
@@ -33,13 +47,17 @@ def _ddim_velocity(prediction, alphas, x, index, n_grid, width=1.0):
 
 
 class ParallelStudent(nn.Module):
-    def __init__(self, backbone: nn.Module, n_heads: int, alphas_cumprod: torch.Tensor):
+    def __init__(self, backbone: nn.Module, n_heads: int, alphas_cumprod: torch.Tensor,
+                 teacher_head: nn.Linear | None = None):
         super().__init__()
         self.backbone = backbone
         self.heads = nn.ModuleList(nn.Linear(3, 3) for _ in range(n_heads))
         for head in self.heads:
-            nn.init.eye_(head.weight)
-            nn.init.zeros_(head.bias)
+            if teacher_head is None:
+                nn.init.eye_(head.weight)
+                nn.init.zeros_(head.bias)
+            else:
+                head.load_state_dict(teacher_head.state_dict())
         self.register_buffer("alphas_cumprod", alphas_cumprod.clone())
 
     def base_velocity(self, batch: dict, x: torch.Tensor, index: int):
@@ -65,6 +83,27 @@ class ParallelStudent(nn.Module):
 
     def forward(self, batch: dict, xl: torch.Tensor, t: torch.Tensor):
         """Expose Genie's sequence logits to its existing sequence decoder."""
+        return self.backbone(batch=batch, xl=xl, t=t)
+
+
+class FlowTeacher(nn.Module):
+    """Pretrained Genie backbone expressed as a flow velocity model."""
+
+    def __init__(self, backbone: nn.Module, alphas_cumprod: torch.Tensor, n_grid: int):
+        super().__init__()
+        self.backbone = backbone
+        self.head = nn.Linear(3, 3)
+        nn.init.eye_(self.head.weight)
+        nn.init.zeros_(self.head.bias)
+        self.register_buffer("alphas_cumprod", alphas_cumprod.clone())
+        self.n_grid = n_grid
+
+    def velocity(self, batch: dict, x: torch.Tensor, index: float):
+        raw = teacher_velocity(self.backbone, self.alphas_cumprod,
+                               batch, x, index, self.n_grid)
+        return self.head(raw) * batch["gt_atom_mask"].unsqueeze(-1)
+
+    def forward(self, batch: dict, xl: torch.Tensor, t: torch.Tensor):
         return self.backbone(batch=batch, xl=xl, t=t)
 
 
@@ -101,9 +140,7 @@ def distillation_loss(student, teacher, batch: dict, n_grid: int, l_min: int,
         target_state = xk
         for sub in range(teacher_substeps):
             u_index = n + k + sub / teacher_substeps
-            speed = teacher_velocity(teacher, student.alphas_cumprod, batch,
-                                     target_state, u_index, n_grid,
-                                     1 / teacher_substeps)
+            speed = teacher.velocity(batch, target_state, u_index)
             target_state = (target_state + speed / (n_grid * teacher_substeps)) * mask
         target = (target_state - xk) * n_grid
     squared = ((predicted[k] - target) * mask).square()

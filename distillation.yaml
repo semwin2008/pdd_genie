@@ -8,6 +8,7 @@ model:
   L_max: 10
   NFE: 10
 training:
+  afdb_datadir: data/train/pdd_afdb
   seed: 100
   lr: 1.0e-5
   max_steps: 100000

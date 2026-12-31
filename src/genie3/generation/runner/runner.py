@@ -87,18 +87,24 @@ class GenieRunner(LightningModule):
             config = self.config.model
 
         # Set up model and diffusion process
-        is_pdd = stage == "test" and self.config.inference.sampler.name == "pdd"
-        if is_pdd:
-            from genie3.distillation.core import ParallelStudent
+        sampler_name = self.config.inference.sampler.name if stage == "test" else None
+        is_pdd = sampler_name == "pdd"
+        is_flow = sampler_name == "flow"
+        if is_pdd or is_flow:
+            from genie3.distillation.core import FlowTeacher, ParallelStudent
             from genie3.generation.diffusion.schedule import get_betas
 
             sampler_cfg = self.config.inference.sampler.sampler
             betas = get_betas(config.diffusion.diffusion.n_timestep,
                               config.diffusion.diffusion.schedule)
             alphas = torch.cumprod(1 - betas, dim=0)
-            self.model = ParallelStudent(get_model(config.model),
-                                         sampler_cfg.l_max, alphas)
-            self.model.n_grid = sampler_cfg.n_grid
+            if is_pdd:
+                self.model = ParallelStudent(get_model(config.model),
+                                             sampler_cfg.l_max, alphas)
+                self.model.n_grid = sampler_cfg.n_grid
+            else:
+                self.model = FlowTeacher(get_model(config.model), alphas,
+                                         sampler_cfg.n_grid)
         else:
             self.model = get_model(config.model)
         self.diffusion = get_diffusion(config.diffusion)
@@ -114,6 +120,10 @@ class GenieRunner(LightningModule):
                 if checkpoint.get("n_grid") != self.config.inference.sampler.sampler.n_grid:
                     raise ValueError("Student checkpoint N differs from PDD sampler N")
                 self.model.load_state_dict(checkpoint["student"])
+            elif is_flow:
+                from genie3.distillation.core import load_genie_backbone
+
+                load_genie_backbone(self.model.backbone, self.config.base.checkpoint)
             else:
                 self._load_checkpoint(self.config.base.checkpoint)
 
