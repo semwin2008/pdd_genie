@@ -71,7 +71,13 @@ python scripts/distillation/prepare_afdb.py --count 100 --max-length 128
 python -m genie3.distillation.train --config distillation.yaml
 ```
 
-Для проверочного запуска установите `training.max_steps: 1000` в YAML.
+Для отдельной проверки одного шага и затем запуска на 1000 шагов:
+
+```bash
+python -m genie3.distillation.train --config distillation.yaml --max-steps 1 --checkpoint runs/distillation/smoke.pt
+python -m genie3.distillation.train --config distillation.yaml --max-steps 1000
+```
+
 Обучение использует одну GPU и сохраняет
 `runs/distillation/student.pt` каждые `save_every` шагов и в конце.
 Продолжение после остановки:

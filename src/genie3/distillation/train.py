@@ -21,6 +21,8 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description="Distil Genie with parallel decoding")
     parser.add_argument("--config", default="distillation.yaml")
     parser.add_argument("--resume", action="store_true")
+    parser.add_argument("--max-steps", type=int, default=None)
+    parser.add_argument("--checkpoint", default=None)
     args = parser.parse_args(argv)
     spec = yaml.safe_load(Path(args.config).read_text(encoding="utf-8"))
     model_spec, train_spec = spec["model"], spec["training"]
@@ -52,7 +54,8 @@ def main(argv=None):
     teacher.to(device).eval().requires_grad_(False)
     student.to(device).train()
     optimizer = torch.optim.Adam(student.parameters(), lr=float(train_spec.get("lr", 1e-5)))
-    checkpoint_path = Path(train_spec.get("checkpoint", "runs/distillation/student.pt"))
+    checkpoint_path = Path(args.checkpoint or train_spec.get(
+        "checkpoint", "runs/distillation/student.pt"))
     start_step = 0
     if args.resume:
         saved = torch.load(checkpoint_path, map_location="cpu", weights_only=False)
@@ -64,7 +67,7 @@ def main(argv=None):
     data = GenieDataModule(genie_config.data)
     data.setup("fit")
     iterator = iter(data.train_dataloader())
-    max_steps = int(train_spec["max_steps"])
+    max_steps = int(args.max_steps if args.max_steps is not None else train_spec["max_steps"])
     save_every = int(train_spec.get("save_every", 1000))
     if max_steps < 1 or save_every < 1:
         raise ValueError("max_steps and save_every must be positive")
