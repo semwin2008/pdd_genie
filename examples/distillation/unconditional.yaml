@@ -1,0 +1,25 @@
+experiment:
+  name: pdd_unconditional
+paths:
+  rootdir: results/pdd/unconditional
+generation:
+  base:
+    config: pretrained/v1/config.yaml
+    checkpoint: runs/distillation/student.pt
+  dataset:
+    source: unconditional
+    min_length: 50
+    max_length: 50
+    length_step: 50
+    n_sample: 5
+  sampler:
+    name: pdd
+    sampler:
+      n_grid: 100
+      nfe: 10
+      l_max: 10
+      predict_sequence: true
+evaluation:
+  version: unconditional
+  folding:
+    model_name: esmfold

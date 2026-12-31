@@ -26,6 +26,9 @@ def get_diffusion_sampler_config(source: str) -> ConfigDict:
         from genie3.generation.config.diffusion.sampler.ddim import config
 
         return config
+    elif source == "pdd":
+        return ConfigDict({"n_grid": 100, "nfe": 10, "l_max": 10,
+                           "predict_sequence": True})
     else:
         logging.error(f"Invalid diffusion sampler source: {source}")
         exit(0)

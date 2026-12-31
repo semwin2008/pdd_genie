@@ -1,0 +1,27 @@
+experiment:
+  name: pdd_binderbench
+paths:
+  rootdir: results/pdd/binderbench
+  dataset: data/design/binder_design/binderbench
+generation:
+  base:
+    config: pretrained/v1/config.yaml
+    checkpoint: runs/distillation/student.pt
+  dataset:
+    source: target
+    selections: 01_bhrf1
+    n_sample: 5
+  sampler:
+    name: pdd
+    sampler:
+      n_grid: 100
+      nfe: 10
+      l_max: 10
+      predict_sequence: false
+evaluation:
+  version: binder
+  inverse_folding:
+    num_seq: 1
+  folding:
+    model_name: colabfold
+    mode: template

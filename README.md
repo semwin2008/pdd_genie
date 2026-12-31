@@ -1,5 +1,9 @@
 # Genie 3: Fast and ultra-capable protein design through all-atom SE(3)-equivariance
 
+Parallel decoding distillation of Genie 3 is documented in
+[`distillation.md`](distillation.md), including setup from a clean server,
+training, and evaluation examples.
+
 Genie 3 is a fast, all-atom SE(3)-equivariant diffusion model for protein design.
 It achieves state-of-the-art performance on unconditional generation, motif
 scaffolding, and binder design while retaining the computational efficiency of

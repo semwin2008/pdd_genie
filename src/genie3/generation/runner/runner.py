@@ -87,7 +87,20 @@ class GenieRunner(LightningModule):
             config = self.config.model
 
         # Set up model and diffusion process
-        self.model = get_model(config.model)
+        is_pdd = stage == "test" and self.config.inference.sampler.name == "pdd"
+        if is_pdd:
+            from genie3.distillation.core import ParallelStudent
+            from genie3.generation.diffusion.schedule import get_betas
+
+            sampler_cfg = self.config.inference.sampler.sampler
+            betas = get_betas(config.diffusion.diffusion.n_timestep,
+                              config.diffusion.diffusion.schedule)
+            alphas = torch.cumprod(1 - betas, dim=0)
+            self.model = ParallelStudent(get_model(config.model),
+                                         sampler_cfg.l_max, alphas)
+            self.model.n_grid = sampler_cfg.n_grid
+        else:
+            self.model = get_model(config.model)
         self.diffusion = get_diffusion(config.diffusion)
         self.diffusion.setup(self.device)
 
@@ -95,7 +108,14 @@ class GenieRunner(LightningModule):
         if stage == "test":
 
             # Load checkpoint
-            self._load_checkpoint(self.config.base.checkpoint)
+            if is_pdd:
+                checkpoint = torch.load(self.config.base.checkpoint,
+                                        map_location="cpu", weights_only=False)
+                if checkpoint.get("n_grid") != self.config.inference.sampler.sampler.n_grid:
+                    raise ValueError("Student checkpoint N differs from PDD sampler N")
+                self.model.load_state_dict(checkpoint["student"])
+            else:
+                self._load_checkpoint(self.config.base.checkpoint)
 
             # Compile (if necessary)
             if self.config.compile:

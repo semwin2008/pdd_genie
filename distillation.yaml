@@ -1,0 +1,18 @@
+# Paths are relative to the repository root. Download weights and data first.
+teacher:
+  config: pretrained/v1/config.yaml
+  checkpoint: pretrained/v1/checkpoints/step=600000.ckpt
+model:
+  N: 100
+  L_min: 10
+  L_max: 10
+  NFE: 10
+training:
+  seed: 100
+  lr: 1.0e-5
+  max_steps: 100000
+  teacher_substeps: 4
+  grad_clip: 1.0
+  log_every: 100
+  save_every: 1000
+  checkpoint: runs/distillation/student.pt

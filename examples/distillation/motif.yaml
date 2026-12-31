@@ -1,0 +1,24 @@
+experiment:
+  name: pdd_motifbench
+paths:
+  rootdir: results/pdd/motifbench
+  dataset: data/design/motif_scaffolding/motifbench
+generation:
+  base:
+    config: pretrained/v1/config.yaml
+    checkpoint: runs/distillation/student.pt
+  dataset:
+    source: motif
+    selections: 22_1BCF
+    n_sample: 5
+  sampler:
+    name: pdd
+    sampler:
+      n_grid: 100
+      nfe: 10
+      l_max: 10
+      predict_sequence: true
+evaluation:
+  version: scaffold
+  folding:
+    model_name: esmfold
