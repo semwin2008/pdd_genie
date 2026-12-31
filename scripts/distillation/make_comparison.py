@@ -17,6 +17,9 @@ TEMPLATES = {
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--outdir", default="results/pdd/comparison_configs")
+    parser.add_argument("--results-root", default="results/pdd/comparison")
+    parser.add_argument("--student-checkpoint", default="runs/distillation/student.pt")
+    parser.add_argument("--n-sample", type=int, default=None)
     parser.add_argument("--full", action="store_true",
                         help="Use all motif and binder problems")
     parser.add_argument("--n-grid", type=int, default=100)
@@ -29,6 +32,8 @@ def main():
     outdir.mkdir(parents=True, exist_ok=True)
     for benchmark, template in TEMPLATES.items():
         base = yaml.safe_load(Path(template).read_text(encoding="utf-8"))
+        if args.n_sample is not None:
+            base["generation"]["dataset"]["n_sample"] = args.n_sample
         if args.full and benchmark != "unconditional":
             base["generation"]["dataset"].pop("selections", None)
         for model, nfe in (("genie_ddim", args.n_grid),
@@ -39,7 +44,7 @@ def main():
             config = copy.deepcopy(base)
             name = f"{benchmark}_{model}_{nfe}"
             config["experiment"]["name"] = name
-            config["paths"]["rootdir"] = f"results/pdd/comparison/{name}"
+            config["paths"]["rootdir"] = f"{args.results_root}/{name}"
             generation = config["generation"]
             if model == "genie_ddim":
                 generation["sampler"]["name"] = "ddim"
@@ -49,7 +54,7 @@ def main():
                     "config": "pretrained/v1/config.yaml",
                     "checkpoint": ("pretrained/v1/checkpoints/step=600000.ckpt"
                                    if model == "flow_teacher" else
-                                   "runs/distillation/student.pt"),
+                                   args.student_checkpoint),
                 }
                 generation["sampler"] = {
                     "name": "flow" if model == "flow_teacher" else "pdd",

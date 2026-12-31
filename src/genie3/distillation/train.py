@@ -39,7 +39,8 @@ def main(argv=None):
 
     genie_config = get_config(spec["teacher"]["config"])
     if train_spec.get("afdb_datadir"):
-        genie_config.data.dataset.pop("pinder", None)
+        if "pinder" in genie_config.data.dataset:
+            del genie_config.data.dataset["pinder"]
         genie_config.data.dataset.afdb.datadir = train_spec["afdb_datadir"]
         genie_config.data.dataset.afdb.weight = 1.0
     diffusion_cfg = genie_config.diffusion.diffusion
