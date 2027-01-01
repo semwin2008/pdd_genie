@@ -38,11 +38,22 @@ def main(argv=None):
     torch.manual_seed(int(train_spec.get("seed", 100)))
 
     genie_config = get_config(spec["teacher"]["config"])
+    requested_batch_size = train_spec.get("batch_size", "auto")
+    if requested_batch_size == "auto":
+        free_bytes, _ = torch.cuda.mem_get_info(device)
+        batch_size = max(1, min(8, free_bytes // (16 * 1024**3)))
+    else:
+        batch_size = int(requested_batch_size)
+        if batch_size < 1:
+            raise ValueError("batch_size must be positive or 'auto'")
+    print(f"training batch_size={batch_size}", flush=True)
     if train_spec.get("afdb_datadir"):
         if "pinder" in genie_config.data.dataset:
             del genie_config.data.dataset["pinder"]
         genie_config.data.dataset.afdb.datadir = train_spec["afdb_datadir"]
         genie_config.data.dataset.afdb.weight = 1.0
+    for generator_config in genie_config.data.dataset.values():
+        generator_config.batch_size = batch_size
     diffusion_cfg = genie_config.diffusion.diffusion
     betas = get_betas(diffusion_cfg.n_timestep, diffusion_cfg.schedule)
     alphas = torch.cumprod(1 - betas, dim=0)

@@ -68,6 +68,9 @@ FTP AlphaFold DB, отбирает структуры по длине и pLDDT �
 `N/NFE <= L_max <= N`. По умолчанию `N=100`, `L_max=10`, `NFE=10`.
 `training.afdb_datadir` указывает подготовленные PDB, а конфигурация
 признаков и задач берётся из `pretrained/v1/config.yaml` Genie.
+`training.batch_size: auto` выбирает число структур по свободной памяти GPU:
+примерно одна структура на 16 ГиБ, максимум восемь. Значение можно задать
+числом вручную, если длина структур или другие процессы меняют расход памяти.
 
 ```bash
 python -m genie3.distillation.train --config distillation.yaml
