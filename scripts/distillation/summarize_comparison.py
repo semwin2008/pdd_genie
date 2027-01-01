@@ -77,7 +77,7 @@ def summarize(root: Path, outdir: Path):
                         row[f"mean_{column}"] = None if pd.isna(value) else float(value)
                 raw = info.copy()
                 raw.insert(0, "benchmark", benchmark)
-                raw.insert(1, "model", model)
+                raw.insert(1, "generator", model)
                 raw.insert(2, "nfe", nfe)
                 raw_frames.append(raw)
             for label, filename in SUCCESS_FILES[benchmark].items():
