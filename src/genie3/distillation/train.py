@@ -32,6 +32,9 @@ def main(argv=None):
     substeps = int(train_spec.get("teacher_substeps", 1))
     if substeps < 1:
         raise ValueError("teacher_substeps must be positive")
+    precision = train_spec.get("precision", "fp32")
+    if precision not in ("fp32", "bf16"):
+        raise ValueError("precision must be 'fp32' or 'bf16'")
     if not torch.cuda.is_available():
         raise RuntimeError("Distillation requires a CUDA GPU")
     device = torch.device("cuda")
@@ -100,7 +103,11 @@ def main(argv=None):
         raw = next(iterator)
         batch = prepare_tensor_features(raw[1], device=device, reduce_dim=0)
         optimizer.zero_grad(set_to_none=True)
-        loss = distillation_loss(student, teacher, batch, n, l_min, l_max, substeps)
+        with torch.autocast(device_type="cuda", dtype=torch.bfloat16,
+                            enabled=precision == "bf16"):
+            loss = distillation_loss(student, teacher, batch, n, l_min, l_max, substeps)
+        if not torch.isfinite(loss):
+            raise FloatingPointError(f"Non-finite loss at step {step}: {loss.item()}")
         loss.backward()
         torch.nn.utils.clip_grad_norm_(student.parameters(), float(train_spec.get("grad_clip", 1.0)))
         optimizer.step()

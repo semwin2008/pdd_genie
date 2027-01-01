@@ -97,6 +97,15 @@ python -c "from colabfold.download import download_alphafold_params; download_al
 python scripts/distillation/prepare_afdb.py --count 100 --max-length 128
 ```
 
+Для более широкого запуска на чистом сервере можно сразу подготовить
+300 структур:
+
+```bash
+python scripts/distillation/prepare_afdb.py --count 300 --max-length 128 --archive-prefix-mb 384
+```
+
+На проверенном GB10-сервере 1000 шагов запускаются именно на 300 структурах.
+
 Скрипт читает первые 128 МБ официального архива протеома *E. coli* через
 FTP AlphaFold DB, отбирает структуры по длине и pLDDT и сохраняет в
 `data/train/pdd_afdb/`. Если при других параметрах структур не хватит,
@@ -111,6 +120,8 @@ FTP AlphaFold DB, отбирает структуры по длине и pLDDT �
 `N/NFE <= L_max <= N`. По умолчанию `N=100`, `L_max=10`, `NFE=10`.
 `training.afdb_datadir` указывает подготовленные PDB, а конфигурация
 признаков и задач берётся из `pretrained/v1/config.yaml` Genie.
+Для проверочного прогона на GB10 выбраны `teacher_substeps: 1` и
+`precision: bf16`; это один шаг Эйлера teacher на интервал student.
 `training.batch_size: auto` выбирает число структур по свободной памяти GPU:
 примерно одна структура на 16 ГиБ, максимум восемь. Значение можно задать
 числом вручную, если длина структур или другие процессы меняют расход памяти.

@@ -13,7 +13,8 @@ training:
   seed: 100
   lr: 1.0e-5
   max_steps: 100000
-  teacher_substeps: 4
+  teacher_substeps: 1
+  precision: bf16
   grad_clip: 1.0
   log_every: 100
   save_every: 1000
