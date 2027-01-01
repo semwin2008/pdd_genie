@@ -152,6 +152,7 @@ def _build_sample_config_from_dict(config: dict):
 
 
 def _run_sample_main(args: Namespace) -> None:
+    import torch
     from lightning import Trainer, seed_everything
     from lightning.pytorch.strategies import DDPStrategy
 
@@ -175,11 +176,14 @@ def _run_sample_main(args: Namespace) -> None:
         if args.seed is not None:
             seed_everything(args.seed, workers=True)
 
+        accelerator = "gpu" if torch.cuda.is_available() else "cpu"
+        strategy = (DDPStrategy(timeout=datetime.timedelta(hours=8))
+                    if accelerator == "gpu" or args.num_devices > 1 else "auto")
         trainer = Trainer(
             devices=args.num_devices,
             num_nodes=args.num_nodes,
-            accelerator="gpu",
-            strategy=DDPStrategy(timeout=datetime.timedelta(hours=8)),
+            accelerator=accelerator,
+            strategy=strategy,
             deterministic=True,
             enable_progress_bar=args.verbose,
             inference_mode=False,
