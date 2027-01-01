@@ -47,8 +47,51 @@ bash scripts/setup/download.sh --data
 `setup.sh` устанавливает Genie и инструменты оценки: ESMFold, ColabFold,
 ProteinMPNN и другие. `download.sh --weights` кладёт конфиг и checkpoint
 Genie в `pretrained/v1/`. Опция `--data` скачивает только CSV-манифесты:
-тренировочные PDB не включены. Для проверочного обучения создайте отдельный
-набор из 100 структур *E. coli* AlphaFold DB длиной до 128 остатков:
+тренировочные PDB не включены.
+
+На ARM64/GB10 штатный `setup.sh` не подходит: он устанавливает
+`gcc_linux-64` и закреплённый в `setup.py` PyTorch 2.7.1. Для чистого
+ARM64-сервера используйте отдельное окружение Python 3.12 и CUDA 13:
+
+```bash
+apt-get update && apt-get install -y git curl wget g++
+curl -fL -o /root/Miniforge3.sh https://github.com/conda-forge/miniforge/releases/latest/download/Miniforge3-Linux-aarch64.sh
+bash /root/Miniforge3.sh -b -p /root/miniforge3
+/root/miniforge3/bin/conda create -p /root/genie-arm python=3.12 pip -y
+export PATH=/root/genie-arm/bin:/root/miniforge3/bin:$PATH
+git clone --branch relative https://github.com/semwin2008/pdd_genie.git
+cd pdd_genie
+python -m pip install 'torch==2.14.1+cu130' --extra-index-url https://download.pytorch.org/whl/cu130
+python -m pip install 'numpy>=2.0.2,<3' scipy pandas lightning 'biopython<1.86' ml-collections zstandard huggingface_hub pyyaml tqdm wandb tensorboard
+python -m pip install --no-deps --no-build-isolation -e .
+bash scripts/setup/download.sh --weights
+bash scripts/setup/download.sh --data
+```
+
+Для оценки на ARM64 добавьте ESMFold и утилиты. OpenFold нужно собрать с
+`-std=c++20` против PyTorch 2.14.1:
+
+```bash
+python -m pip install omegaconf dm-tree modelcif
+python -m pip install git+https://github.com/NVIDIA/dllogger.git
+git clone --depth 1 https://github.com/sokrypton/openfold.git /tmp/pdd-openfold
+sed -i 's/c++17/c++20/g' /tmp/pdd-openfold/setup.py
+python -m pip install --no-deps --no-build-isolation /tmp/pdd-openfold
+python -m pip install git+https://github.com/sokrypton/esm.git deepspeed 'colabfold[alphafold]' 'jax[cuda13]'
+mkdir -p packages
+git clone --depth 1 https://github.com/dauparas/ProteinMPNN.git packages/ProteinMPNN
+git clone --depth 1 https://github.com/DunbrackLab/IPSAE.git packages/IPSAE
+conda create -p /root/genie-eval-tools -c conda-forge -c bioconda foldseek kalign2=2.04 hhsuite=3.3.0 mmseqs2=18.8cc5c openmm -y
+export PATH=/root/genie-eval-tools/bin:$PATH
+python -c "from colabfold.download import download_alphafold_params; download_alphafold_params('alphafold2_multimer_v3')"
+```
+
+`TMscore`, `TMalign` и `mkdssp` также нужны оценке; их исходники и команды
+сборки находятся в `scripts/setup/setup.sh`. На сервере GB10 проверена
+одношаговая дистилляция и генерация с оценкой через ESMFold.
+
+Для проверочного обучения создайте отдельный набор из 100 структур
+*E. coli* AlphaFold DB длиной до 128 остатков:
 
 ```bash
 python scripts/distillation/prepare_afdb.py --count 100 --max-length 128
