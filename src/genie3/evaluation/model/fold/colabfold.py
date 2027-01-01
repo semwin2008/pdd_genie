@@ -161,6 +161,7 @@ class ColabFoldHandler(FoldHandler):
             use_bfloat16=True,
             save_all=False,
             calc_extra_ptm=False,
+            compile_mode='full',
         )
 
         from genie3.evaluation.model.fold.update_batch import StreamlinedColabFold
@@ -636,6 +637,7 @@ class ColabFoldHandler(FoldHandler):
             structures_dir,
             '--msa-mode single_sequence',
             '--calc-extra-ptm',
+            '--compile-mode full',
             f'--num-models {self.num_models}',
             f'--num-recycle {self.num_recycles}',
         ])
@@ -686,6 +688,7 @@ class ColabFoldHandler(FoldHandler):
             input_dir,
             structures_dir,
             '--calc-extra-ptm',
+            '--compile-mode full',
             f'--num-models {self.num_models}',
             f'--num-recycle {self.num_recycles}',
         ])
@@ -735,6 +738,7 @@ class ColabFoldHandler(FoldHandler):
             '--templates',
             f'--custom-template-path {templates_dir}',
             '--calc-extra-ptm',
+            '--compile-mode full',
             f'--num-models {self.num_models}',
             f'--num-recycle {self.num_recycles}',
         ])

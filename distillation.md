@@ -91,6 +91,8 @@ python -c "from colabfold.download import download_alphafold_params; download_al
 `TMscore` и `TMalign` также нужны оценке; их исходники и команды сборки
 находятся в `scripts/setup/setup.sh`. На сервере GB10 проверена
 одношаговая дистилляция и генерация с оценкой через ESMFold.
+Для ColabFold с JAX 0.12 используется `--compile-mode full`, поскольку
+режим `tuned` вызывает удалённую в JAX опцию XLA.
 
 Для проверочного обучения создайте отдельный набор из 100 структур
 *E. coli* AlphaFold DB длиной до 128 остатков:
