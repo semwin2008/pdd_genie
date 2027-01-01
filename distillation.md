@@ -142,6 +142,8 @@ python -m genie3.distillation.train --config distillation.yaml --max-steps 1000
 
 Обучение использует одну GPU и сохраняет
 `runs/distillation/student.pt` каждые `save_every` шагов и в конце.
+Для проверочного прогона значения `log_every=10` и `save_every=100`
+позволяют отслеживать скорость и продолжать обучение после сбоя.
 Продолжение после остановки:
 
 ```bash
