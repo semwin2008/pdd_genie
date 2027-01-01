@@ -40,13 +40,25 @@ def main(argv=None):
     genie_config = get_config(spec["teacher"]["config"])
     requested_batch_size = train_spec.get("batch_size", "auto")
     if requested_batch_size == "auto":
-        free_bytes, _ = torch.cuda.mem_get_info(device)
+        free_bytes, total_bytes = torch.cuda.mem_get_info(device)
+        if "GB10" in torch.cuda.get_device_name(device):
+            # GB10 uses unified memory. CUDA's free counter excludes reclaimable
+            # Linux page cache, so use MemAvailable for this device.
+            for line in Path("/proc/meminfo").read_text().splitlines():
+                if line.startswith("MemAvailable:"):
+                    host_available = int(line.split()[1]) * 1024
+                    free_bytes = max(free_bytes, min(total_bytes, host_available))
+                    break
         batch_size = max(1, min(8, free_bytes // (16 * 1024**3)))
     else:
         batch_size = int(requested_batch_size)
         if batch_size < 1:
             raise ValueError("batch_size must be positive or 'auto'")
     print(f"training batch_size={batch_size}", flush=True)
+    if batch_size > 1:
+        # Mixed lengths create padding with missing atoms in Genie batches.
+        # The distillation loss already masks those positions.
+        genie_config.data.drop_if_missing_atom = False
     if train_spec.get("afdb_datadir"):
         if "pinder" in genie_config.data.dataset:
             del genie_config.data.dataset["pinder"]
