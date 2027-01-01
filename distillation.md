@@ -77,7 +77,7 @@ python -m pip install git+https://github.com/NVIDIA/dllogger.git
 git clone --depth 1 https://github.com/sokrypton/openfold.git /tmp/pdd-openfold
 sed -i 's/c++17/c++20/g' /tmp/pdd-openfold/setup.py
 python -m pip install --no-deps --no-build-isolation /tmp/pdd-openfold
-python -m pip install git+https://github.com/sokrypton/esm.git deepspeed 'colabfold[alphafold]' 'jax[cuda13]'
+python -m pip install git+https://github.com/sokrypton/esm.git deepspeed 'colabfold[alphafold]' 'jax[cuda13]' openmm
 mkdir -p packages
 git clone --depth 1 https://github.com/dauparas/ProteinMPNN.git packages/ProteinMPNN
 git clone --depth 1 https://github.com/DunbrackLab/IPSAE.git packages/IPSAE
