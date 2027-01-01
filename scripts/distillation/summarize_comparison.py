@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 
 import pandas as pd
+from metric_directions import label
 
 
 CONDITIONS = (
@@ -104,7 +105,8 @@ def summarize(root: Path, outdir: Path):
                                              "inverse_fold_seconds", "generated_sequences",
                                              "predicted_structures"))
             rows.append(row)
-        pd.DataFrame(rows).to_csv(outdir / f"{benchmark}_summary.csv", index=False)
+        pd.DataFrame(rows).rename(columns=label).to_csv(
+            outdir / f"{benchmark}_summary.csv", index=False)
         if raw_frames:
             pd.concat(raw_frames, ignore_index=True).to_csv(
                 outdir / f"{benchmark}_predictions.csv", index=False)
