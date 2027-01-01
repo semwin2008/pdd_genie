@@ -45,6 +45,9 @@ def assign_secondary_structure(
     io.set_structure(model[chain])
     chain_filepath = str(Path(filepath).with_suffix("")) + f"_chain_{chain}_tmp.pdb"
     io.save(chain_filepath)
+    # DSSP 4 needs a PDB HEADER to distinguish PDB input from mmCIF.
+    chain_path = Path(chain_filepath)
+    chain_path.write_text("HEADER    GENERATED PROTEIN\n" + chain_path.read_text())
 
     try:
         # Re-parse the single-chain temp file and run DSSP

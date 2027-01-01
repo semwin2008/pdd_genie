@@ -54,7 +54,7 @@ Genie в `pretrained/v1/`. Опция `--data` скачивает только C
 ARM64-сервера используйте отдельное окружение Python 3.12 и CUDA 13:
 
 ```bash
-apt-get update && apt-get install -y git curl wget g++
+apt-get update && apt-get install -y git curl wget g++ dssp
 curl -fL -o /root/Miniforge3.sh https://github.com/conda-forge/miniforge/releases/latest/download/Miniforge3-Linux-aarch64.sh
 bash /root/Miniforge3.sh -b -p /root/miniforge3
 /root/miniforge3/bin/conda create -p /root/genie-arm python=3.12 pip -y
@@ -81,13 +81,15 @@ python -m pip install git+https://github.com/sokrypton/esm.git deepspeed 'colabf
 mkdir -p packages
 git clone --depth 1 https://github.com/dauparas/ProteinMPNN.git packages/ProteinMPNN
 git clone --depth 1 https://github.com/DunbrackLab/IPSAE.git packages/IPSAE
+mkdir -p packages/dssp-2.3.0
+ln -s /usr/bin/mkdssp packages/dssp-2.3.0/mkdssp
 conda create -p /root/genie-eval-tools -c conda-forge -c bioconda foldseek kalign2=2.04 hhsuite=3.3.0 mmseqs2=18.8cc5c openmm -y
 export PATH=/root/genie-eval-tools/bin:$PATH
 python -c "from colabfold.download import download_alphafold_params; download_alphafold_params('alphafold2_multimer_v3')"
 ```
 
-`TMscore`, `TMalign` и `mkdssp` также нужны оценке; их исходники и команды
-сборки находятся в `scripts/setup/setup.sh`. На сервере GB10 проверена
+`TMscore` и `TMalign` также нужны оценке; их исходники и команды сборки
+находятся в `scripts/setup/setup.sh`. На сервере GB10 проверена
 одношаговая дистилляция и генерация с оценкой через ESMFold.
 
 Для проверочного обучения создайте отдельный набор из 100 структур
