@@ -56,10 +56,9 @@ bash scripts/distillation/train.sh
 размера пакета и длительности правьте корневые `LR`, `BATCH_SIZE` и `max_steps`,
 затем запускайте `train.sh` заново. Новый запуск начинает обучение с начала;
 `--resume` требует тот же конфиг, с которым был сохранён checkpoint.
-Текущий эксперимент использует `LR=3e-5`, `BATCH_SIZE=2` и 20000 шагов.
-Он сохраняет `results/pdd_training_20k/student.ckpt`, отдельно от прежнего
-1000-шагового запуска. Checkpoint создаётся каждые 1000 шагов, поэтому можно
-сравнить качество на шагах 1000, 5000, 10000 и 20000. Для короткой проверки
+Текущий эксперимент использует `LR=3e-5`, `BATCH_SIZE=2` и 5000 шагов.
+Он сохраняет `results/pdd_training_n100/student.ckpt`, отдельно от прежних
+запусков. Checkpoint создаётся каждые 1000 шагов. Для короткой проверки
 установки задайте `PDD_MAX_STEPS=8` при запуске `train.sh`; эта переменная
 временно переопределяет корневой `max_steps`. Изменение числа шагов не позволяет
 продолжить прежний checkpoint через `--resume`. Если конфиг отсутствует после установки, скрипт
@@ -101,7 +100,7 @@ PDD_TEST_MAX_TASKS=5 bash scripts/distillation/test.sh
 Исходная Genie3 использует 100 шагов генерации (NFE=100), согласно
 [статье авторов](https://pmc.ncbi.nlm.nih.gov/articles/PMC13174375/pdf/).
 Это отличается от 1000 шагов диффузионной сетки обучения. По умолчанию student
-делает NFE=16 — в 6,25 раза меньше вызовов backbone — и teacher делает NFE=100.
+делает NFE=100, как и teacher; скрипт эксперимента ниже проверяет также 10, 5, 2 и 1.
 `PDD_STUDENT_NFE` и `PDD_TEACHER_NFE` переопределяют эти значения для оценки.
 
 ### Источники структур и масштабирование
@@ -188,13 +187,13 @@ AlphaFold с одним recycle.
 пропускает. `train.sh` заранее отклоняет заведомо невозможное сочетание:
 `BATCH_SIZE × min_n_res > max_n_token`. Например, при `max_n_token: 2048`
 значение `BATCH_SIZE: 256` не подходит даже для структур от 20 остатков.
-В текущем шаблоне `L_min=4`, `L_max=16` чаще обновляют ранние головы и ограничивают
-длину однократного Эйлерова продвижения в лоссе. Backbone teacher остаётся
+В текущем шаблоне `L_min=1`, `L_max=100` обучаются головы для всех запрошенных
+значений NFE. Backbone teacher остаётся
 замороженным при обучении голов student (`train_backbone: false`). Для обучения
 backbone на более крупном корпусе параметр можно переключить в `true`.
 
-Обучение использует один GPU. `results/pdd_training_20k/logs/` содержит CSV с лоссом,
-а `results/pdd_training_20k/tensorboard/` — события TensorBoard с графиком
+Обучение использует один GPU. `results/pdd_training_n100/logs/` содержит CSV с лоссом,
+а `results/pdd_training_n100/tensorboard/` — события TensorBoard с графиком
 `train/pdd_loss`. TensorBoard может читать этот каталог во время обучения;
 для просмотра с другого компьютера подключайте его через SSH-туннель к
 `127.0.0.1:6006`. Серверный запускной скрипт
@@ -216,22 +215,36 @@ ssh -N -L 6006:127.0.0.1:6006 -p 1379 root@n1.us.clorecloud.net
 ```
 
 Пока оба процесса работают, откройте в браузере `http://127.0.0.1:6006`.
-Периодические Lightning checkpoints находятся в `results/pdd_training_20k/checkpoints/`.
-После завершения сохраняется **несжатый** `results/pdd_training_20k/student.ckpt`.
+Периодические Lightning checkpoints находятся в `results/pdd_training_n100/checkpoints/`.
+После завершения сохраняется **несжатый** `results/pdd_training_n100/student.ckpt`.
 Он содержит все N голов, backbone, архитектуру Genie, временную сетку и
 конфигурацию PDD; также сохраняются optimizer, шаг, состояние загрузчика и RNG.
 Веса teacher в student checkpoint не дублируются. Fusion при сохранении не происходит.
 
 Для продолжения прерванного запуска скрипт обучения принимает
-`--resume results/pdd_training_20k/checkpoints/last.ckpt`. Нужны исходные веса
+`--resume results/pdd_training_n100/checkpoints/last.ckpt`. Нужны исходные веса
 teacher, тот же набор данных и неизменённый конфиг. Для student inference
 достаточно собственного checkpoint:
 архитектура и веса находятся внутри него, файлы весов teacher не загружаются.
 
 ## Сравнение teacher и student
 
+### Эксперимент N=100
+
+Текущий корневой `distillation.yaml` задаёт `N=100`, `L_min=1`, `L_max=100`,
+`max_steps=5000`, `LR=3e-5` и отдельный каталог `results/pdd_training_n100`.
+После `setup.sh` обучите student командой `bash scripts/distillation/train.sh`.
+Затем `bash scripts/distillation/evaluate_n100.sh` создаёт нулевой student из
+исходных весов teacher и сравнивает `teacher_ddim`, `teacher_euler`, `student_0`
+и `student_5k` при NFE 100, 10, 5, 2 и 1. Для каждой пары берутся три структуры
+на одной задаче каждого из четырёх бенчей (`--quick`, seed 100). Итог —
+`results/pdd_n100_comparison/comparison.csv`. Оба teacher используют непрерывную
+сетку от 0 до 1, совпадающую с сеткой student при соответствующем NFE; это
+особенно важно для NFE=1, где штатная дискретная DDIM-сетка Genie стартует
+не с шумового конца траектории.
+
 Скрипт проверки запускает генерацию и штатную оценку на всех четырёх наборах.
-Student делает 16 вызовов backbone, teacher — 100. NFE относится к
+По умолчанию student и teacher делают по 100 вызовов backbone. NFE относится к
 интегрированию структуры: дополнительных вызовов Genie для декодирования
 последовательности нет, обе модели используют одинаковый ProteinMPNN при оценке.
 У teacher используется детерминированный DDIM (`eta=0`, `direction_scale=1`)
@@ -252,7 +265,7 @@ DDIM Genie, а `PDD_TEACHER_SCHEDULE=continuous` — равномерную се
 1000, чтобы число фактических вызовов совпадало с заданным NFE.
 
 Для другой скорости повторно обучать student не требуется.
-При N=64, L_min=4, L_max=16 допустимы NFE=4, 8 или 16.
+При N=100, L_min=1, L_max=100 допустимы NFE=100, 10, 5, 2 и 1.
 В общем случае NFE должен делить N; L=N/NFE должен быть кратен L_min и не
 превышать L_max. Недопустимые значения отклоняются до генерации. Проверка использует
 конфигурацию из сохранённого student, даже если текущий YAML уже отредактирован.
@@ -271,9 +284,9 @@ results/pdd_validation_ГГГГММДД_ЧЧММСС/
   comparison.csv
   comparison.json
   unconditional/teacher_nfe100/
-  unconditional/student_nfe16/
+  unconditional/student_nfe100/
   motifbench/teacher_nfe100/
-  motifbench/student_nfe16/
+  motifbench/student_nfe100/
   rsvf/...
   binderbench/...
 ```
